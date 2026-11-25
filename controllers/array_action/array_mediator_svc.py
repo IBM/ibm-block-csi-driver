@@ -2157,11 +2157,11 @@ class SVCArrayMediator(ArrayMediatorAbstract, VolumeGroupInterface):
                 logger.warning("failed to delete rcrelationship '{0}': {1}".format(rcrelationship_id, ex))
 
     @register_csi_plugin()
-    def delete_replication(self, replication):
+    def delete_replication(self, replication, is_ramen_ear=False):
         if replication.replication_type == array_settings.REPLICATION_TYPE_MIRROR:
             self._delete_replication(replication.name)
         elif replication.replication_type == array_settings.REPLICATION_TYPE_EAR:
-            self._delete_ear_replication(replication.volume_group_id)
+            self._delete_ear_replication(replication.volume_group_id, is_ramen_ear)
 
     def _delete_replication(self, replication_name):
         rcrelationship = self._get_rcrelationship_by_name(replication_name, not_exist_error=False)
@@ -2171,13 +2171,13 @@ class SVCArrayMediator(ArrayMediatorAbstract, VolumeGroupInterface):
         self._stop_rcrelationship(rcrelationship.id)
         self._delete_rcrelationship(rcrelationship.id)
 
-    def _delete_ear_replication(self, volume_group_id):
+    def _delete_ear_replication(self, volume_group_id, is_ramen_ear=False):
         if not self._is_earreplication_supported():
             logger.info("EAR replication is not supported on the existing storage")
             return
 
         self._clear_ear_demote_state(volume_group_id)
-        if self._get_replication_mode(volume_group_id) == array_settings.ENDPOINT_TYPE_RECOVERY:
+        if is_ramen_ear and self._get_replication_mode(volume_group_id) == array_settings.ENDPOINT_TYPE_RECOVERY:
             logger.info("volume group '{}' is in recovery mode, skipping policy removal".format(
                 volume_group_id))
             return
@@ -2216,13 +2216,14 @@ class SVCArrayMediator(ArrayMediatorAbstract, VolumeGroupInterface):
         self._promote_replication_endpoint(endpoint_type, rcrelationship.name)
 
     @register_csi_plugin()
-    def promote_replication_volume(self, replication):
+    def promote_replication_volume(self, replication, is_ramen_ear=False):
         if replication.replication_type == array_settings.REPLICATION_TYPE_MIRROR:
             self._promote_replication_volume(replication.name)
         elif replication.replication_type == array_settings.REPLICATION_TYPE_EAR:
             self._promote_ear_replication_volume(
                 replication.volume_group_id,
-                replication_policy=replication.name
+                replication_policy=replication.name,
+                is_ramen_ear=is_ramen_ear
             )
 
     def _promote_replication_volume(self, replication_name):
@@ -2233,7 +2234,7 @@ class SVCArrayMediator(ArrayMediatorAbstract, VolumeGroupInterface):
         endpoint_type = self._get_replication_endpoint_type(rcrelationship)
         self._ensure_endpoint_is_primary(rcrelationship, endpoint_type)
 
-    def _promote_ear_replication_volume(self, volume_group_id, replication_policy=None):
+    def _promote_ear_replication_volume(self, volume_group_id, replication_policy=None, is_ramen_ear=False):
         if not self._is_earreplication_supported():
             logger.info("EAR replication is not supported on the existing storage")
             return
@@ -2244,19 +2245,20 @@ class SVCArrayMediator(ArrayMediatorAbstract, VolumeGroupInterface):
 
         if self._get_replication_mode(volume_group_id) == array_settings.ENDPOINT_TYPE_RECOVERY:
             logger.info("Changing the local volume group to be an independent copy")
-            self._promote_ear_replication_to_independent(volume_group_id)
+            self._promote_ear_replication_to_independent(volume_group_id, is_ramen_ear)
 
         if self._get_replication_mode(volume_group_id) == array_settings.ENDPOINT_TYPE_INDEPENDENT:
             logger.info("Changing the local volume group to be a production copy")
-            self._promote_ear_replication_to_production(volume_group_id, replication_policy=replication_policy)
+            self._promote_ear_replication_to_production(volume_group_id, replication_policy=replication_policy,
+                                                        is_ramen_ear=is_ramen_ear)
         else:
             logger.info("Can't be promoted because the local volume group is not an independent copy")
 
-    def _promote_ear_replication_to_independent(self, volume_group_id):
+    def _promote_ear_replication_to_independent(self, volume_group_id, is_ramen_ear=False):
         try:
             self._chvolumegroupreplication(volume_group_id, mode=array_settings.ENDPOINT_TYPE_INDEPENDENT)
         except (svc_errors.CommandExecutionError, CLIFailureError) as ex:
-            if EAR_PROMOTE_DIVERGED_COPY_NOT_SYNCED in ex.my_message:
+            if is_ramen_ear and EAR_PROMOTE_DIVERGED_COPY_NOT_SYNCED in ex.my_message:
                 logger.warning("volume group '{}' recovery copy is diverged and not yet synced, "
                                "retrying with accessdivergedcopy flag".format(volume_group_id))
                 self._chvolumegroupreplication(volume_group_id, mode=array_settings.ENDPOINT_TYPE_INDEPENDENT,
@@ -2281,7 +2283,7 @@ class SVCArrayMediator(ArrayMediatorAbstract, VolumeGroupInterface):
         logger.debug("assigned replication policy '{}' to volume group '{}' in partition '{}'".format(
             replication_policy, volume_group_id, partition_name))
 
-    def _promote_ear_replication_to_production(self, volume_group_id, replication_policy=None):
+    def _promote_ear_replication_to_production(self, volume_group_id, replication_policy=None, is_ramen_ear=False):
         if replication_policy:
             vg_replication = self._lsvolumegroupreplication(volume_group_id)
             partition_name = getattr(vg_replication, 'partition_name', '') if vg_replication else ''
@@ -2302,9 +2304,10 @@ class SVCArrayMediator(ArrayMediatorAbstract, VolumeGroupInterface):
                     EAR_PROMOTE_REMOTE_UNREACHABLE,
                 )
             )
-            if is_remote_storage_unreachable:
-                logger.warning("promote failed because remote storage is unreachable/disconnected, accepting promote "
-                               "with volume group '{}' state as independent: {}".format(volume_group_id, ex.my_message))
+            if is_ramen_ear and is_remote_storage_unreachable:
+                logger.warning("DR storage is unreachable, accepting promote of volume group '{}' as an independent "
+                               "copy so that failover succeeds even when the DR link is down: {}".format(
+                                   volume_group_id, ex.my_message))
                 return
 
             is_remote_storage_vg_mode_not_ready = any(

@@ -180,7 +180,7 @@ class TestDisableVolumeReplication(BaseReplicationSetUp, CommonControllerTest):
         replication = utils.get_mock_mediator_response_replication(name=REPLICATION_NAME,
                                                                    replication_type=replication_type)
         self.mediator.get_replication.assert_called_once_with(replication_request)
-        self.mediator.delete_replication.assert_called_once_with(replication)
+        self.mediator.delete_replication.assert_called_once_with(replication, False)
 
     def _test_disable_replication_idempotency_succeeds(self, replication_type):
         replication_request = self._prepare_request_params(replication_type)
@@ -246,7 +246,7 @@ class TestPromoteVolume(BaseReplicationSetUp, CommonControllerTest):
         replication = utils.get_mock_mediator_response_replication(name=REPLICATION_NAME,
                                                                    replication_type=REPLICATION_TYPE_MIRROR)
         self._test_promote_replication_succeeds(REPLICATION_TYPE_MIRROR)
-        self.mediator.promote_replication_volume.assert_called_once_with(replication)
+        self.mediator.promote_replication_volume.assert_called_once_with(replication, False)
 
     def test_promote_replication_idempotency_succeeds(self):
         self._test_promote_replication_succeeds(REPLICATION_TYPE_MIRROR, True)

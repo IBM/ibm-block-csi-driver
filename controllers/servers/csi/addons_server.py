@@ -62,6 +62,7 @@ class ReplicationControllerServicer(pb2_grpc.ControllerServicer):
         utils.validate_addons_request(request, replication_type)
 
         object_type, object_id_info = utils.get_replication_object_type_and_id_info(request)
+        is_ramen_ear = utils.is_ramen_ear_replication(object_type, replication_type)
         connection_info = utils.get_array_connection_info_from_secrets(request.secrets)
 
         with get_agent(connection_info, object_id_info.array_type).get_mediator() as mediator:
@@ -82,7 +83,7 @@ class ReplicationControllerServicer(pb2_grpc.ControllerServicer):
             if replication:
                 logger.info("deleting replication {} with system {}".format(replication.name,
                                                                             replication_request.other_system_id))
-                mediator.delete_replication(replication)
+                mediator.delete_replication(replication, is_ramen_ear)
             else:
                 logger.info("idempotent case. replication is already deleted with system {}"
                             .format(replication_request.other_system_id))
@@ -98,7 +99,7 @@ class ReplicationControllerServicer(pb2_grpc.ControllerServicer):
                 logger.info("idempotent case. volume is already primary")
             else:
                 logger.info("promoting volume for replication {}".format(replication.name))
-                mediator.promote_replication_volume(replication)
+                mediator.promote_replication_volume(replication, is_ramen_ear)
         elif is_ramen_ear:
             # Ramen EAR: the mediator decides from the volume group mode, as a non-production mode such as
             # independent is not secondary and must not be reported as demoted
