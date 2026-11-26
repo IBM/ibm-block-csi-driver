@@ -9,7 +9,7 @@ from controllers.array_action import errors as array_errors
 from controllers.array_action.storage_agent import get_agent
 from controllers.common.csi_logger import get_stdout_logger
 from controllers.servers import utils
-from controllers.servers.csi.decorators import csi_method, csi_replication_method
+from controllers.servers.csi.decorators import csi_replication_method
 from controllers.servers.csi.exception_handler import build_error_response
 
 logger = get_stdout_logger()
@@ -74,7 +74,7 @@ class ReplicationControllerServicer(pb2_grpc.ControllerServicer):
             error_message = self._validate_replication_object(object_type, replication_type)
             if error_message:
                 return build_error_response(error_message, context, grpc.StatusCode.FAILED_PRECONDITION,
-                                            pb2.EnableVolumeReplicationResponse)
+                                            pb2.DisableVolumeReplicationResponse)
 
             replication_request = utils.generate_addons_replication_request(request, replication_type, object_id)
 
@@ -131,7 +131,7 @@ class ReplicationControllerServicer(pb2_grpc.ControllerServicer):
             error_message = self._validate_replication_object(object_type, replication_type)
             if error_message:
                 return build_error_response(error_message, context, grpc.StatusCode.FAILED_PRECONDITION,
-                                            pb2.EnableVolumeReplicationResponse)
+                                            response_type)
 
             replication_request = utils.generate_addons_replication_request(request, replication_type, object_id)
 
@@ -181,7 +181,7 @@ class ReplicationControllerServicer(pb2_grpc.ControllerServicer):
             error_message = self._validate_replication_object(object_type, replication_type)
             if error_message:
                 return build_error_response(error_message, context, grpc.StatusCode.FAILED_PRECONDITION,
-                                            pb2.EnableVolumeReplicationResponse)
+                                            pb2.ResyncVolumeResponse)
 
             replication_request = utils.generate_addons_replication_request(request, replication_type, object_id)
 
