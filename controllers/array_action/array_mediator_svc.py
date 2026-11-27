@@ -4,6 +4,7 @@ from random import choice, randint
 from datetime import datetime, timedelta, timezone
 import time
 from threading import Lock
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import os
 from packaging.version import Version
@@ -1925,6 +1926,32 @@ class SVCArrayMediator(ArrayMediatorAbstract, VolumeGroupInterface):
 
         return svc_messages.REPLICATION_STATUS_MESSAGE.format(local_mode, dr_link_status, remote_name, remote_status)
 
+    def _get_local_system_time_zone(self):
+        # The CLI shows fixed_recovery_point in the time_zone of the system it runs on.
+        # lssystem reports it as '<id> <name>', for example '522 UTC' or '200 Asia/Calcutta'.
+        # Read it on every call, because a pooled connection can outlive a time_zone change.
+        try:
+            systems = self.client.svcinfo.lssystem()
+        except (svc_errors.CommandExecutionError, CLIFailureError) as ex:
+            logger.warning("cannot get the storage time_zone: {}".format(ex))
+            return None
+        time_zone = ''
+        for system in systems:
+            if self._getattr_as_str(system, 'location', '') == 'local':
+                time_zone = self._getattr_as_str(system, 'time_zone', '')
+        time_zone_parts = time_zone.split(None, 1)
+        if len(time_zone_parts) != 2:
+            logger.warning("unexpected storage time_zone '{}'".format(time_zone))
+            return None
+        try:
+            storage_time_zone = ZoneInfo(time_zone_parts[1])
+            logger.debug("storage time_zone from lssystem: '{}', resolved to '{}'".format(
+                time_zone, storage_time_zone))
+            return storage_time_zone
+        except (ZoneInfoNotFoundError, ValueError):
+            logger.warning("cannot resolve storage time_zone '{}'".format(time_zone))
+            return None
+
     def _get_last_sync_time(self, vg_replication, recovery_loc_idx):
         running_recovery_point = self._getattr_as_str(
             vg_replication, 'location{}_running_recovery_point'.format(recovery_loc_idx), '')
@@ -1943,16 +1970,25 @@ class SVCArrayMediator(ArrayMediatorAbstract, VolumeGroupInterface):
             vg_replication, 'location{}_fixed_recovery_point'.format(recovery_loc_idx), '')
         if fixed_recovery_point:
             try:
-                last_sync_time = datetime.strptime(fixed_recovery_point,
-                                                   array_settings.FIXED_RECOVERY_POINT_TIME_FORMAT) \
-                    .replace(tzinfo=timezone.utc)
-                logger.debug("DR location {}: last_sync_time '{}' from fixed_recovery_point '{}'".format(
-                    recovery_loc_idx, last_sync_time, fixed_recovery_point))
-                return last_sync_time
+                fixed_recovery_point_time = datetime.strptime(fixed_recovery_point,
+                                                              array_settings.FIXED_RECOVERY_POINT_TIME_FORMAT)
             except ValueError:
                 logger.warning("cannot parse location{}_fixed_recovery_point '{}'".format(
                     recovery_loc_idx, fixed_recovery_point))
                 return None
+            storage_time_zone = self._get_local_system_time_zone()
+            if storage_time_zone is None:
+                logger.warning("DR location {}: cannot convert fixed_recovery_point '{}' to UTC without the storage "
+                               "time_zone, leaving last_sync_time unset".format(recovery_loc_idx,
+                                                                                fixed_recovery_point))
+                return None
+            storage_local_time = fixed_recovery_point_time.replace(tzinfo=storage_time_zone)
+            last_sync_time = storage_local_time.astimezone(timezone.utc)
+            logger.debug("DR location {}: fixed_recovery_point '{}' read in storage time_zone '{}' as '{}', "
+                         "last_sync_time in UTC '{}'".format(
+                             recovery_loc_idx, fixed_recovery_point, storage_time_zone, storage_local_time,
+                             last_sync_time))
+            return last_sync_time
 
         logger.info("No recovery point reported for DR location {}".format(recovery_loc_idx))
         return None

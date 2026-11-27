@@ -45,7 +45,8 @@ class TestArrayMediatorSVC(unittest.TestCase):
         self.svc.client.svcinfo.lssystem.return_value = [
             Munch({svc_settings.LSSYSTEM_LOCATION_ATTR_KEY: svc_settings.LOCAL_LOCATION,
                    svc_settings.LSSYSTEM_ID_ALIAS_ATTR_KEY: svc_settings.DUMMY_ID_ALIAS,
-                   svc_settings.LSSYSTEM_CODE_LEVEL_ATTR_KEY: svc_settings.CODE_LEVEL})]
+                   svc_settings.LSSYSTEM_CODE_LEVEL_ATTR_KEY: svc_settings.CODE_LEVEL,
+                   svc_settings.LSSYSTEM_TIME_ZONE_ATTR_KEY: svc_settings.UTC_TIME_ZONE})]
         node = self._mock_node()
         self.svc.client.svcinfo.lsnode.return_value = [node]
         lsportip_port = Munch(
@@ -2972,6 +2973,50 @@ class TestArrayMediatorSVC(unittest.TestCase):
         vg_replication = self._mock_vg_replication(partition_name='SKGPTN0', loc3_fixed_rp='not-a-time')
 
         self.assertIsNone(self.svc._get_last_sync_time(vg_replication, '3'))
+
+    def _mock_lssystem_time_zone(self, time_zone):
+        self.svc.client.svcinfo.lssystem.return_value = [
+            Munch({svc_settings.LSSYSTEM_LOCATION_ATTR_KEY: svc_settings.REMOTE_LOCATION,
+                   svc_settings.LSSYSTEM_TIME_ZONE_ATTR_KEY: svc_settings.UTC_TIME_ZONE}),
+            Munch({svc_settings.LSSYSTEM_LOCATION_ATTR_KEY: svc_settings.LOCAL_LOCATION,
+                   svc_settings.LSSYSTEM_TIME_ZONE_ATTR_KEY: time_zone})]
+
+    def test_get_last_sync_time_fixed_recovery_point_in_local_system_time_zone_converted_to_utc(self):
+        # the CLI shows fixed_recovery_point in the local system time_zone, not in UTC
+        self._mock_lssystem_time_zone('200 Asia/Calcutta')
+        vg_replication = self._mock_vg_replication(partition_name='SKGPTN0', loc3_fixed_rp='261026214707')
+
+        result = self.svc._get_last_sync_time(vg_replication, '3')
+
+        self.assertEqual(datetime(2026, 10, 26, 16, 17, 7, tzinfo=timezone.utc), result)
+
+    def test_get_last_sync_time_fixed_recovery_point_uses_dst_offset_of_local_system_time_zone(self):
+        self._mock_lssystem_time_zone('134 America/New_York')
+        vg_replication = self._mock_vg_replication(partition_name='SKGPTN0', loc3_fixed_rp='260726120000')
+
+        result = self.svc._get_last_sync_time(vg_replication, '3')
+
+        self.assertEqual(datetime(2026, 7, 26, 16, 0, 0, tzinfo=timezone.utc), result)
+
+    def test_get_last_sync_time_fixed_recovery_point_unresolvable_time_zone_returns_none(self):
+        # Etc/GMT+13 is listed by lstimezones but does not exist in the tz database
+        self._mock_lssystem_time_zone('332 Etc/GMT+13')
+        vg_replication = self._mock_vg_replication(partition_name='SKGPTN0', loc3_fixed_rp='261026214707')
+
+        self.assertIsNone(self.svc._get_last_sync_time(vg_replication, '3'))
+
+    def test_get_last_sync_time_fixed_recovery_point_lssystem_failure_returns_none(self):
+        self.svc.client.svcinfo.lssystem.side_effect = CLIFailureError('Failed')
+        vg_replication = self._mock_vg_replication(partition_name='SKGPTN0', loc3_fixed_rp='261026214707')
+
+        self.assertIsNone(self.svc._get_last_sync_time(vg_replication, '3'))
+
+    def test_get_last_sync_time_running_recovery_point_does_not_get_time_zone(self):
+        vg_replication = self._mock_vg_replication(partition_name='SKGPTN0', loc3_running_rp='60')
+
+        self.svc._get_last_sync_time(vg_replication, '3')
+
+        self.svc.client.svcinfo.lssystem.assert_not_called()
 
     # --- get_last_async_snapshot_info tests ---
     def test_get_last_async_snapshot_info_returns_replication_info(self):
