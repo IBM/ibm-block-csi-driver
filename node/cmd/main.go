@@ -67,7 +67,7 @@ func main() {
 
 	if *isPreStop {
 		// Client mode invoked by Kubernetes PreStop Exec
-		if err := driver.RunPreStopClient(*quiesceSock, *giveUpTimeout+5*time.Second); err != nil {
+		if err := driver.RunPreStopClient(*quiesceSock, giveUpTimeout+5*time.Second); err != nil {
 			logger.Warningf("PreStop client exited with error (proceeding with shutdown): %v", err)
 		}
 		os.Exit(0)
@@ -86,8 +86,8 @@ func main() {
 	defer stop()
 
 	tracker := driver.NewTracker(driver.Config{
-		QuietPeriod:      *quietPeriod,
-		MaxGiveUpTimeout: *giveUpTimeout,
+		QuietPeriod:      quietPeriod,
+		MaxGiveUpTimeout: giveUpTimeout,
 		SocketPath:       *quiesceSock,
 	})
 
