@@ -49,12 +49,12 @@ func main() {
 		max_invocations   = flag.Int("max-invocations", 1000, "Max number of external processes allowed to run concurrently")
 		clean_scsi_device = flag.String("clean-scsi-device", "true", "Should clean ghost scsi device upon nodeStage")
 
-		isPreStop     = flag.Bool("prestop", false, "Run as preStop hook client and wait for driver quiescence")
-		quietPeriod   = flag.Duration("shutdown-quiet-period", 10*time.Second, "Quiet duration before shutdown")
-		giveUpTimeout = flag.Duration("shutdown-giveup-timeout", 45*time.Second, "Max wait duration in preStop")
+		isPreStop        = flag.Bool("prestop", false, "Run as preStop hook client and wait for driver quiescence")
+		quietPeriod      = flag.Duration("shutdown-quiet-period", 10*time.Second, "Quiet duration before shutdown")
+		giveUpTimeout    = flag.Duration("shutdown-giveup-timeout", 45*time.Second, "Max wait duration in preStop")
 		quietPeriodSec   = flag.Int("shutdown-quiet-period", 10, "Quiet duration in seconds before shutdown")
 		giveUpTimeoutSec = flag.Int("shutdown-giveup-timeout", 45, "Max wait duration in seconds in preStop")
-		quiesceSock   = flag.String("quiesce-sock", "/csi/quiesce.sock", "Unix socket path for preStop coordination")
+		quiesceSock      = flag.String("quiesce-sock", "/csi/quiesce.sock", "Unix socket path for preStop coordination")
 	)
 
 	// Set a hard limit on the total OS threads this process can ever create.
