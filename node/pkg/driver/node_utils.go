@@ -30,6 +30,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unsafe"
 
 	"github.com/ibm/ibm-block-csi-driver/node/pkg/driver/device_connectivity"
 	"golang.org/x/sys/unix"
@@ -837,12 +838,17 @@ func (n NodeUtils) GetBlockVolumeStats(ctx context.Context, devicePath string) (
 			}
 			defer f.Close()
 
-			// FIXED: Safe pointer tracking invocation via runtime-aware helper.
-			// This avoids memory corruption and ensures full compatibility for SCSI, Native NVMe, and DM devices.
-			size, errIoctl := unix.IoctlGetUint64(int(f.Fd()), unix.BLKGETSIZE64)
-			if errIoctl != nil {
-			        return 0, fmt.Errorf("ioctl BLKGETSIZE64 failed on target %s: %w", devicePath, errIoctl)
+			var size uint64
+			_, _, errno := unix.Syscall(
+			        unix.SYS_IOCTL,
+			        f.Fd(),
+			        uintptr(unix.BLKGETSIZE64),
+			        uintptr(unsafe.Pointer(&size)),
+			)
+			if errno != 0 {
+			        return 0, fmt.Errorf("ioctl BLKGETSIZE64 failed on target %s: %w", devicePath, errno)
 			}
+
 			return size, nil
 		},
 	)
