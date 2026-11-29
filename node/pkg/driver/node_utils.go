@@ -786,22 +786,28 @@ func (n NodeUtils) GetFileSystemVolumeStats(ctx context.Context, path string) (V
 
 	blkSize := uint64(stat.Bsize)
 	totalBlocks := uint64(stat.Blocks)
+	freeBlocks := uint64(stat.Bfree)
 	availBlocks := uint64(stat.Bavail)
 	totalFiles := uint64(stat.Files)
 	freeFiles := uint64(stat.Ffree)
 
-	usedBlocks := totalBlocks - availBlocks
-	if totalBlocks < availBlocks {
-		usedBlocks = 0
+	var usedBlocks uint64
+	if totalBlocks >= freeBlocks {
+	        usedBlocks = totalBlocks - freeBlocks
+	}
+
+	var usedFiles uint64
+	if totalFiles >= freeFiles {
+	        usedFiles = totalFiles - freeFiles
 	}
 
 	return VolumeStatistics{
-		TotalBytes:      int64(totalBlocks * blkSize),
-		AvailableBytes:  int64(availBlocks * blkSize),
-		UsedBytes:       int64(usedBlocks * blkSize),
-		TotalInodes:     int64(totalFiles),
-		AvailableInodes: int64(freeFiles),
-		UsedInodes:      int64(totalFiles - freeFiles),
+	        TotalBytes:      int64(totalBlocks * blkSize),
+	        AvailableBytes:  int64(availBlocks * blkSize),
+	        UsedBytes:       int64(usedBlocks * blkSize),
+	        TotalInodes:     int64(totalFiles),
+	        AvailableInodes: int64(freeFiles),
+	        UsedInodes:      int64(usedFiles),
 	}, nil
 }
 
@@ -833,12 +839,11 @@ func (n NodeUtils) GetBlockVolumeStats(ctx context.Context, devicePath string) (
 
 			// FIXED: Safe pointer tracking invocation via runtime-aware helper.
 			// This avoids memory corruption and ensures full compatibility for SCSI, Native NVMe, and DM devices.
-			sizeInt, errIoctl := unix.IoctlGetInt(int(f.Fd()), unix.BLKGETSIZE64)
+			size, errIoctl := unix.IoctlGetUint64(int(f.Fd()), unix.BLKGETSIZE64)
 			if errIoctl != nil {
-				return 0, fmt.Errorf("ioctl BLKGETSIZE64 failed on target %s: %w", devicePath, errIoctl)
+			        return 0, fmt.Errorf("ioctl BLKGETSIZE64 failed on target %s: %w", devicePath, errIoctl)
 			}
-
-			return uint64(sizeInt), nil
+			return size, nil
 		},
 	)
 
