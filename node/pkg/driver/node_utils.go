@@ -794,21 +794,21 @@ func (n NodeUtils) GetFileSystemVolumeStats(ctx context.Context, path string) (V
 
 	var usedBlocks uint64
 	if totalBlocks >= freeBlocks {
-	        usedBlocks = totalBlocks - freeBlocks
+		usedBlocks = totalBlocks - freeBlocks
 	}
 
 	var usedFiles uint64
 	if totalFiles >= freeFiles {
-	        usedFiles = totalFiles - freeFiles
+		usedFiles = totalFiles - freeFiles
 	}
 
 	return VolumeStatistics{
-	        TotalBytes:      int64(totalBlocks * blkSize),
-	        AvailableBytes:  int64(availBlocks * blkSize),
-	        UsedBytes:       int64(usedBlocks * blkSize),
-	        TotalInodes:     int64(totalFiles),
-	        AvailableInodes: int64(freeFiles),
-	        UsedInodes:      int64(usedFiles),
+		TotalBytes:      int64(totalBlocks * blkSize),
+		AvailableBytes:  int64(availBlocks * blkSize),
+		UsedBytes:       int64(usedBlocks * blkSize),
+		TotalInodes:     int64(totalFiles),
+		AvailableInodes: int64(freeFiles),
+		UsedInodes:      int64(usedFiles),
 	}, nil
 }
 
@@ -840,13 +840,13 @@ func (n NodeUtils) GetBlockVolumeStats(ctx context.Context, devicePath string) (
 
 			var size uint64
 			_, _, errno := unix.Syscall(
-			        unix.SYS_IOCTL,
-			        f.Fd(),
-			        uintptr(unix.BLKGETSIZE64),
-			        uintptr(unsafe.Pointer(&size)),
+				unix.SYS_IOCTL,
+				f.Fd(),
+				uintptr(unix.BLKGETSIZE64),
+				uintptr(unsafe.Pointer(&size)),
 			)
 			if errno != 0 {
-			        return 0, fmt.Errorf("ioctl BLKGETSIZE64 failed on target %s: %w", devicePath, errno)
+				return 0, fmt.Errorf("ioctl BLKGETSIZE64 failed on target %s: %w", devicePath, errno)
 			}
 
 			return size, nil
