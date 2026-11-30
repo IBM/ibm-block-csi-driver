@@ -20,6 +20,7 @@ import (
 	"context"
 	"io/ioutil"
 	"net"
+	"time"
 
 	"github.com/container-storage-interface/spec/lib/go/csi"
 	"github.com/ibm/ibm-block-csi-driver/node/logger"
@@ -109,8 +110,20 @@ func (d *Driver) Run() error {
 }
 
 func (d *Driver) Stop() {
-	if d.srv != nil {
+	if d.srv == nil {
+		return
+	}
+	done := make(chan struct{})
+	go func() {
 		d.srv.GracefulStop()
+		close(done)
+	}()
+	select {
+	case <-done:
+		logger.Infof("gRPC server stopped gracefully")
+	case <-time.After(5 * time.Second):
+		logger.Warningf("gRPC GracefulStop timed out after 5s, forcing Stop()")
+		d.srv.Stop()
 	}
 }
 

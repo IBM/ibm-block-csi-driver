@@ -55,15 +55,10 @@ func main() {
 		quiesceSock      = flag.String("quiesce-sock", "/csi/quiesce.sock", "Unix socket path for preStop coordination")
 	)
 
-	// Set a hard limit on the total OS threads this process can ever create.
-	debug.SetMaxThreads(2000)
-
 	flag.Parse()
 
 	quietPeriod := time.Duration(*quietPeriodSec) * time.Second
 	giveUpTimeout := time.Duration(*giveUpTimeoutSec) * time.Second
-
-	logVersionInfo(configFile)
 
 	if *isPreStop {
 		// Client mode invoked by Kubernetes PreStop Exec
@@ -72,6 +67,11 @@ func main() {
 		}
 		os.Exit(0)
 	}
+
+	// Set a hard limit on the total OS threads this process can ever create.
+	debug.SetMaxThreads(2000)
+
+	logVersionInfo(configFile)
 
 	if *max_invocations < 1 {
 		logger.Errorf("Max invocations is invalid: %d", *max_invocations)
