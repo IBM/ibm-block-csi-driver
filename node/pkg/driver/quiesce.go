@@ -9,9 +9,9 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/ibm/ibm-block-csi-driver/node/logger"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
-	"github.com/ibm/ibm-block-csi-driver/node/logger"
 )
 
 type Config struct {
