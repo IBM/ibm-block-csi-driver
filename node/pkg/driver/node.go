@@ -129,10 +129,16 @@ func NewNodeService(configYaml ConfigFile, hostname string, nodeUtils NodeUtilsI
 var nvmeStageControllerPattern = regexp.MustCompile(`^nvme\d+c\d+n\d+$`)
 
 func (d *NodeService) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolumeRequest) (*csi.NodeStageVolumeResponse, error) {
+	done, err := d.ApiTracker.TryBeginOp("NodeStageVolume")
+	if err != nil {
+		return nil, err
+	}
+	defer done()
+
 	defer logger.Exit(logger.Enter(req))
 
 	// 1. INPUT VALIDATION & TYPE-SAFE UNWRAPPING
-	err := d.nodeStageVolumeRequestValidation(req)
+	err = d.nodeStageVolumeRequestValidation(req)
 	if err != nil {
 		var validationErr *RequestValidationError
 		if errors.As(err, &validationErr) {
@@ -424,7 +430,7 @@ var nvmeUnstageControllerPattern = regexp.MustCompile(`^nvme\d+c\d+n\d+$`)
 
 func (d *NodeService) NodeUnstageVolume(ctx context.Context, req *csi.NodeUnstageVolumeRequest) (*csi.NodeUnstageVolumeResponse, error) {
 
-	done, err := d.ApiTracker.TryBeginUnstage()
+	done, err := d.ApiTracker.TryBeginOp("NodeUnstageVolume")
 	if err != nil {
 		return nil, err
 	}
@@ -484,6 +490,12 @@ func (d *NodeService) NodeUnstageVolume(ctx context.Context, req *csi.NodeUnstag
 }
 
 func (d *NodeService) NodePublishVolume(ctx context.Context, req *csi.NodePublishVolumeRequest) (*csi.NodePublishVolumeResponse, error) {
+	done, err := d.ApiTracker.TryBeginOp("NodePublishVolume")
+	if err != nil {
+		return nil, err
+	}
+	defer done()
+
 	defer logger.Exit(logger.Enter(req))
 
 	code, err := d.nodePublishVolumeRequestValidation(req)
@@ -821,9 +833,15 @@ func (d *NodeService) getVolumeStats(ctx context.Context, path string, volumeId 
 }
 
 func (d *NodeService) NodeExpandVolume(ctx context.Context, req *csi.NodeExpandVolumeRequest) (*csi.NodeExpandVolumeResponse, error) {
+	done, err := d.ApiTracker.TryBeginOp("NodeExpandVolume")
+	if err != nil {
+		return nil, err
+	}
+	defer done()
+
 	defer logger.Exit(logger.Enter(req))
 
-	err := d.nodeExpandVolumeRequestValidation(req)
+	err = d.nodeExpandVolumeRequestValidation(req)
 	if err != nil {
 		return nil, err
 	}

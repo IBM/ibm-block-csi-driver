@@ -50,14 +50,12 @@ func main() {
 		clean_scsi_device = flag.String("clean-scsi-device", "true", "Should clean ghost scsi device upon nodeStage")
 
 		isPreStop        = flag.Bool("prestop", false, "Run as preStop hook client and wait for driver quiescence")
-		quietPeriodSec   = flag.Int("shutdown-quiet-period", 10, "Quiet duration in seconds before shutdown")
 		giveUpTimeoutSec = flag.Int("shutdown-giveup-timeout", 45, "Max wait duration in seconds in preStop")
 		quiesceSock      = flag.String("quiesce-sock", "/csi/quiesce.sock", "Unix socket path for preStop coordination")
 	)
 
 	flag.Parse()
 
-	quietPeriod := time.Duration(*quietPeriodSec) * time.Second
 	giveUpTimeout := time.Duration(*giveUpTimeoutSec) * time.Second
 
 	if *isPreStop {
@@ -86,7 +84,6 @@ func main() {
 	defer stop()
 
 	tracker := driver.NewTracker(driver.Config{
-		QuietPeriod:      quietPeriod,
 		MaxGiveUpTimeout: giveUpTimeout,
 		SocketPath:       *quiesceSock,
 	})

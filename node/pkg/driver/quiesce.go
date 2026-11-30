@@ -15,84 +15,66 @@ import (
 )
 
 type Config struct {
-	QuietPeriod      time.Duration
 	MaxGiveUpTimeout time.Duration
 	SocketPath       string // e.g., "/csi/quiesce.sock"
 }
 
 type Tracker struct {
-	cfg            Config
-	inFlight       atomic.Int32
-	lastActivityNs atomic.Int64
-	shuttingDown   atomic.Bool
+	cfg          Config
+	inFlight     atomic.Int32
+	shuttingDown atomic.Bool
 }
 
 func NewTracker(cfg Config) *Tracker {
-	t := &Tracker{cfg: cfg}
-	t.lastActivityNs.Store(time.Now().UnixNano())
-	return t
+	return &Tracker{cfg: cfg}
 }
 
-// TryBeginUnstage checks if the driver is shutting down. If not, it increments the in-flight
-// counter and returns a cleanup function to defer.
-func (t *Tracker) TryBeginUnstage() (func(), error) {
+func (t *Tracker) TryBeginOp(opName string) (func(), error) {
 	if t == nil {
 		return func() {}, nil
 	}
 
 	if t.shuttingDown.Load() {
-		return nil, status.Error(codes.Unavailable, "CSI driver is shutting down; rejecting new NodeUnstageVolume")
+		return nil, status.Errorf(codes.Unavailable, "CSI driver is shutting down; rejecting new %s", opName)
 	}
 
 	t.inFlight.Add(1)
-	t.lastActivityNs.Store(time.Now().UnixNano())
 
-	// Double-check after incrementing to close the tiny race window where shuttingDown
-	// flipped right before inFlight.Add(1).
+	// Double-check after incrementing to close the race window
 	if t.shuttingDown.Load() {
 		t.inFlight.Add(-1)
-		return nil, status.Error(codes.Unavailable, "CSI driver is shutting down; rejecting new NodeUnstageVolume")
+		return nil, status.Errorf(codes.Unavailable, "CSI driver is shutting down; rejecting new %s", opName)
 	}
 
 	return func() {
-		t.lastActivityNs.Store(time.Now().UnixNano())
 		t.inFlight.Add(-1)
 	}, nil
 }
 
-// MarkShuttingDown rejects any new NodeUnstageVolume requests from starting.
 func (t *Tracker) MarkShuttingDown() {
 	if t.shuttingDown.CompareAndSwap(false, true) {
-		logger.Info("Shutdown gate closed: new NodeUnstageVolume calls will now be rejected")
+		logger.Infof("Shutdown gate closed: new NodeUnstageVolume calls will now be rejected")
 	}
 }
 
 func (t *Tracker) WaitUntilQuiescent(ctx context.Context) error {
-	// Ensure the shutdown gate is always closed before preStop returns,
-	// regardless of whether quiescence was reached or the give-up timer fired.
-	defer t.MarkShuttingDown()
+	// Reject all new NodeUnstageVolume calls immediately
+	t.MarkShuttingDown()
 
 	deadline := time.Now().Add(t.cfg.MaxGiveUpTimeout)
 	ticker := time.NewTicker(500 * time.Millisecond)
 	defer ticker.Stop()
 
-	logger.Infof("PreStop triggered: waiting for %v of NodeUnstageVolume quiet time (give-up timeout: %v)",
-		t.cfg.QuietPeriod, t.cfg.MaxGiveUpTimeout)
-
 	for {
 		inFlight := t.inFlight.Load()
-		lastAct := time.Unix(0, t.lastActivityNs.Load())
-		quietFor := time.Since(lastAct)
-
-		if inFlight == 0 && quietFor >= t.cfg.QuietPeriod {
-			logger.Infof("NodeUnstageVolume quiesced (quiet for %v). Closing gate and proceeding with shutdown.",
-				quietFor.Round(time.Millisecond))
+		if inFlight == 0 {
+			logger.Infof("No in-flight NodeUnstageVolume calls remaining. Proceeding with shutdown.")
 			return nil
 		}
 
 		if time.Now().After(deadline) {
-			logger.Warningf("PreStop give-up timeout (%v) reached with %d in-flight unstages (last activity %v ago). Closing gate and forcing shutdown.",
-				t.cfg.MaxGiveUpTimeout, inFlight, quietFor.Round(time.Millisecond))
+			logger.Warningf("PreStop give-up timeout (%v) reached with %d in-flight unstages. Forcing shutdown.",
+				t.cfg.MaxGiveUpTimeout, inFlight)
 			return nil
 		}
 
