@@ -11,7 +11,7 @@ import (
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
-	"k8s.io/klog/v2"
+	"github.com/ibm/ibm-block-csi-driver/node/logger"
 )
 
 type Config struct {
@@ -63,7 +63,7 @@ func (t *Tracker) TryBeginUnstage() (func(), error) {
 // MarkShuttingDown rejects any new NodeUnstageVolume requests from starting.
 func (t *Tracker) MarkShuttingDown() {
 	if t.shuttingDown.CompareAndSwap(false, true) {
-		klog.Info("Shutdown gate closed: new NodeUnstageVolume calls will now be rejected")
+		logger.Info("Shutdown gate closed: new NodeUnstageVolume calls will now be rejected")
 	}
 }
 
@@ -76,7 +76,7 @@ func (t *Tracker) WaitUntilQuiescent(ctx context.Context) error {
 	ticker := time.NewTicker(500 * time.Millisecond)
 	defer ticker.Stop()
 
-	klog.Infof("PreStop triggered: waiting for %v of NodeUnstageVolume quiet time (give-up timeout: %v)",
+	logger.Infof("PreStop triggered: waiting for %v of NodeUnstageVolume quiet time (give-up timeout: %v)",
 		t.cfg.QuietPeriod, t.cfg.MaxGiveUpTimeout)
 
 	for {
@@ -85,13 +85,13 @@ func (t *Tracker) WaitUntilQuiescent(ctx context.Context) error {
 		quietFor := time.Since(lastAct)
 
 		if inFlight == 0 && quietFor >= t.cfg.QuietPeriod {
-			klog.Infof("NodeUnstageVolume quiesced (quiet for %v). Closing gate and proceeding with shutdown.",
+			logger.Infof("NodeUnstageVolume quiesced (quiet for %v). Closing gate and proceeding with shutdown.",
 				quietFor.Round(time.Millisecond))
 			return nil
 		}
 
 		if time.Now().After(deadline) {
-			klog.Warningf("PreStop give-up timeout (%v) reached with %d in-flight unstages (last activity %v ago). Closing gate and forcing shutdown.",
+			logger.Warningf("PreStop give-up timeout (%v) reached with %d in-flight unstages (last activity %v ago). Closing gate and forcing shutdown.",
 				t.cfg.MaxGiveUpTimeout, inFlight, quietFor.Round(time.Millisecond))
 			return nil
 		}
@@ -136,7 +136,7 @@ func (t *Tracker) StartUnixServer(ctx context.Context) error {
 		_ = os.Remove(t.cfg.SocketPath)
 	}()
 
-	klog.Infof("Starting preStop Unix socket server on %s", t.cfg.SocketPath)
+	logger.Infof("Starting preStop Unix socket server on %s", t.cfg.SocketPath)
 	if err := srv.Serve(listener); err != nil && err != http.ErrServerClosed {
 		return fmt.Errorf("prestop unix server failed: %w", err)
 	}
