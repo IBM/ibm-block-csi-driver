@@ -96,6 +96,8 @@ type NodeService struct {
 	VolumeIdLocksMap            SyncLockInterface
 	OsDeviceConnectivityMapping map[string]device_connectivity.OsDeviceConnectivityInterface
 	OsDeviceConnectivityHelper  device_connectivity.OsDeviceConnectivityHelperScsiGenericInterface
+
+	ApiTracker *Tracker
 }
 
 type VolumeStatistics struct {
@@ -108,7 +110,7 @@ type VolumeStatistics struct {
 func NewNodeService(configYaml ConfigFile, hostname string, nodeUtils NodeUtilsInterface,
 	OsDeviceConnectivityMapping map[string]device_connectivity.OsDeviceConnectivityInterface,
 	osDeviceConnectivityHelper device_connectivity.OsDeviceConnectivityHelperScsiGenericInterface,
-	executer executer.ExecuterInterface, KeyedGater *executer.KeyedGater, mounter NodeMounter, syncLock SyncLockInterface) NodeService {
+	executer executer.ExecuterInterface, KeyedGater *executer.KeyedGater, mounter NodeMounter, syncLock SyncLockInterface, tracker *Tracker) NodeService {
 	return NodeService{
 		ConfigYaml:                  configYaml,
 		Hostname:                    hostname,
@@ -119,6 +121,7 @@ func NewNodeService(configYaml ConfigFile, hostname string, nodeUtils NodeUtilsI
 		OsDeviceConnectivityHelper:  osDeviceConnectivityHelper,
 		Mounter:                     mounter,
 		VolumeIdLocksMap:            syncLock,
+		ApiTracker:                  tracker,
 	}
 }
 
@@ -126,10 +129,16 @@ func NewNodeService(configYaml ConfigFile, hostname string, nodeUtils NodeUtilsI
 var nvmeStageControllerPattern = regexp.MustCompile(`^nvme\d+c\d+n\d+$`)
 
 func (d *NodeService) NodeStageVolume(ctx context.Context, req *csi.NodeStageVolumeRequest) (*csi.NodeStageVolumeResponse, error) {
+	done, err := d.ApiTracker.TryBeginOp("NodeStageVolume")
+	if err != nil {
+		return nil, err
+	}
+	defer done()
+
 	defer logger.Exit(logger.Enter(req))
 
 	// 1. INPUT VALIDATION & TYPE-SAFE UNWRAPPING
-	err := d.nodeStageVolumeRequestValidation(req)
+	err = d.nodeStageVolumeRequestValidation(req)
 	if err != nil {
 		var validationErr *RequestValidationError
 		if errors.As(err, &validationErr) {
@@ -420,6 +429,13 @@ func (d *NodeService) formatAndMount(ctx context.Context, mpathDevice string, st
 var nvmeUnstageControllerPattern = regexp.MustCompile(`^nvme\d+c\d+n\d+$`)
 
 func (d *NodeService) NodeUnstageVolume(ctx context.Context, req *csi.NodeUnstageVolumeRequest) (*csi.NodeUnstageVolumeResponse, error) {
+
+	done, err := d.ApiTracker.TryBeginOp("NodeUnstageVolume")
+	if err != nil {
+		return nil, err
+	}
+	defer done()
+
 	defer logger.Exit(logger.Enter(req))
 	volumeID := req.GetVolumeId()
 
@@ -428,7 +444,7 @@ func (d *NodeService) NodeUnstageVolume(ctx context.Context, req *csi.NodeUnstag
 		return nil, status.Error(codes.InvalidArgument, "Volume ID not provided")
 	}
 
-	err := d.VolumeIdLocksMap.AddVolumeLock(volumeID, "NodeUnstageVolume")
+	err = d.VolumeIdLocksMap.AddVolumeLock(volumeID, "NodeUnstageVolume")
 	if err != nil {
 		logger.Errorf("Another operation is being performed on volume : {%s}", volumeID)
 		return nil, status.Error(codes.Aborted, err.Error())
@@ -474,6 +490,12 @@ func (d *NodeService) NodeUnstageVolume(ctx context.Context, req *csi.NodeUnstag
 }
 
 func (d *NodeService) NodePublishVolume(ctx context.Context, req *csi.NodePublishVolumeRequest) (*csi.NodePublishVolumeResponse, error) {
+	done, err := d.ApiTracker.TryBeginOp("NodePublishVolume")
+	if err != nil {
+		return nil, err
+	}
+	defer done()
+
 	defer logger.Exit(logger.Enter(req))
 
 	code, err := d.nodePublishVolumeRequestValidation(req)
@@ -811,9 +833,15 @@ func (d *NodeService) getVolumeStats(ctx context.Context, path string, volumeId 
 }
 
 func (d *NodeService) NodeExpandVolume(ctx context.Context, req *csi.NodeExpandVolumeRequest) (*csi.NodeExpandVolumeResponse, error) {
+	done, err := d.ApiTracker.TryBeginOp("NodeExpandVolume")
+	if err != nil {
+		return nil, err
+	}
+	defer done()
+
 	defer logger.Exit(logger.Enter(req))
 
-	err := d.nodeExpandVolumeRequestValidation(req)
+	err = d.nodeExpandVolumeRequestValidation(req)
 	if err != nil {
 		return nil, err
 	}

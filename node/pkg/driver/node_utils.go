@@ -30,6 +30,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unsafe"
 
 	"github.com/ibm/ibm-block-csi-driver/node/pkg/driver/device_connectivity"
 	"golang.org/x/sys/unix"
@@ -817,13 +818,19 @@ func (n NodeUtils) GetFileSystemVolumeStats(ctx context.Context, path string) (V
 
 	blkSize := uint64(stat.Bsize)
 	totalBlocks := uint64(stat.Blocks)
+	freeBlocks := uint64(stat.Bfree)
 	availBlocks := uint64(stat.Bavail)
 	totalFiles := uint64(stat.Files)
 	freeFiles := uint64(stat.Ffree)
 
-	usedBlocks := totalBlocks - availBlocks
-	if totalBlocks < availBlocks {
-		usedBlocks = 0
+	var usedBlocks uint64
+	if totalBlocks >= freeBlocks {
+		usedBlocks = totalBlocks - freeBlocks
+	}
+
+	var usedFiles uint64
+	if totalFiles >= freeFiles {
+		usedFiles = totalFiles - freeFiles
 	}
 
 	return VolumeStatistics{
@@ -832,7 +839,7 @@ func (n NodeUtils) GetFileSystemVolumeStats(ctx context.Context, path string) (V
 		UsedBytes:       int64(usedBlocks * blkSize),
 		TotalInodes:     int64(totalFiles),
 		AvailableInodes: int64(freeFiles),
-		UsedInodes:      int64(totalFiles - freeFiles),
+		UsedInodes:      int64(usedFiles),
 	}, nil
 }
 
@@ -862,14 +869,18 @@ func (n NodeUtils) GetBlockVolumeStats(ctx context.Context, devicePath string) (
 			}
 			defer f.Close()
 
-			// FIXED: Safe pointer tracking invocation via runtime-aware helper.
-			// This avoids memory corruption and ensures full compatibility for SCSI, Native NVMe, and DM devices.
-			sizeInt, errIoctl := unix.IoctlGetInt(int(f.Fd()), unix.BLKGETSIZE64)
-			if errIoctl != nil {
-				return 0, fmt.Errorf("ioctl BLKGETSIZE64 failed on target %s: %w", devicePath, errIoctl)
+			var size uint64
+			_, _, errno := unix.Syscall(
+				unix.SYS_IOCTL,
+				f.Fd(),
+				uintptr(unix.BLKGETSIZE64),
+				uintptr(unsafe.Pointer(&size)),
+			)
+			if errno != 0 {
+				return 0, fmt.Errorf("ioctl BLKGETSIZE64 failed on target %s: %w", devicePath, errno)
 			}
 
-			return uint64(sizeInt), nil
+			return size, nil
 		},
 	)
 

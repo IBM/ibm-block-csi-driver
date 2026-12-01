@@ -20,6 +20,7 @@ import (
 	"context"
 	"io/ioutil"
 	"net"
+	"time"
 
 	"github.com/container-storage-interface/spec/lib/go/csi"
 	"github.com/ibm/ibm-block-csi-driver/node/logger"
@@ -42,7 +43,7 @@ type Driver struct {
 	// csi.UnimplementedNodeServer
 }
 
-func NewDriver(endpoint string, configFilePath string, hostname string, max_invocations int, clean_scsi_device bool) (*Driver, error) {
+func NewDriver(endpoint string, configFilePath string, hostname string, max_invocations int, clean_scsi_device bool, tracker *Tracker) (*Driver, error) {
 	configFile, err := ReadConfigFile(configFilePath)
 	if err != nil {
 		return nil, err
@@ -74,7 +75,7 @@ func NewDriver(endpoint string, configFilePath string, hostname string, max_invo
 	return &Driver{
 		endpoint:    endpoint,
 		config:      configFile,
-		NodeService: NewNodeService(configFile, hostname, nodeUtils, osDeviceConnectivityMapping, osDeviceConnectivityHelper, commandExecuter, gater, mounter, syncLock),
+		NodeService: NewNodeService(configFile, hostname, nodeUtils, osDeviceConnectivityMapping, osDeviceConnectivityHelper, commandExecuter, gater, mounter, syncLock, tracker),
 	}, nil
 }
 
@@ -96,6 +97,7 @@ func (d *Driver) Run() error {
 		}
 		return resp, err
 	}
+
 	opts := []grpc.ServerOption{
 		grpc.UnaryInterceptor(logErr),
 	}
@@ -109,8 +111,21 @@ func (d *Driver) Run() error {
 }
 
 func (d *Driver) Stop() {
-	logger.Infof("Stopping server")
-	d.srv.Stop()
+	if d.srv == nil {
+		return
+	}
+	done := make(chan struct{})
+	go func() {
+		d.srv.GracefulStop()
+		close(done)
+	}()
+	select {
+	case <-done:
+		logger.Infof("gRPC server stopped gracefully")
+	case <-time.After(5 * time.Second):
+		logger.Warningf("gRPC GracefulStop timed out after 5s, forcing Stop()")
+		d.srv.Stop()
+	}
 }
 
 type Identity struct {
