@@ -471,7 +471,7 @@ func TestGetInfoFromPublishContext(t *testing.T) {
 
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
-			nodeUtils := driver.NewNodeUtils(&executer.Executer{}, nil, configYaml, nil)
+			nodeUtils := driver.NewNodeUtils(&executer.Executer{}, executer.NewKeyedGater(100), nil, configYaml, nil)
 			connectivityType, lun, ipsByArrayInitiator, err := nodeUtils.GetInfoFromPublishContext(tc.publishContext)
 			if (err != nil) != tc.expErr {
 				t.Fatalf("wrong error: expected error %v, got %v", tc.expErr, err)

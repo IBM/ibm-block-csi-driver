@@ -17,6 +17,7 @@
 package device_connectivity_test
 
 import (
+	"context"
 	"errors"
 	"testing"
 
@@ -192,7 +193,8 @@ func TestNvmeOTcpEnsureLogin(t *testing.T) {
 				gomock.InOrder(expectedCalls...)
 			}
 
-			device_connectivity.NewOsDeviceConnectivityNvmeOTcp(fakeExecuter, false).EnsureLogin(tc.ipsByArrayInitiator)
+			ctx = context.Background()
+			device_connectivity.NewOsDeviceConnectivityNvmeOTcp(fakeExecuter, false).EnsureLogin(ctx, tc.ipsByArrayInitiator)
 		})
 	}
 }

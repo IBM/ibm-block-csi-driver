@@ -17,12 +17,14 @@
 package device_connectivity_test
 
 import (
+	"context"
 	"errors"
 	"testing"
 
 	"github.com/golang/mock/gomock"
 	"github.com/ibm/ibm-block-csi-driver/node/mocks"
 	"github.com/ibm/ibm-block-csi-driver/node/pkg/driver/device_connectivity"
+	"github.com/ibm/ibm-block-csi-driver/node/pkg/driver/executer"
 )
 
 const (
@@ -69,8 +71,11 @@ func TestNvmeOFcEnsureLogin(t *testing.T) {
 		mockCtrl := gomock.NewController(t)
 		defer mockCtrl.Finish()
 		fakeExecuter := mocks.NewMockExecuterInterface(mockCtrl)
+		gater := executer.NewKeyedGater(100)
 
-		device_connectivity.NewOsDeviceConnectivityNvmeOFc(fakeExecuter, false).EnsureLogin(map[string][]string{})
+		ctx := context.Background()
+		device_connectivity.NewOsDeviceConnectivityNvmeOFc(fakeExecuter, gater, nil, false).EnsureLogin(
+			ctx, map[string][]string{})
 	})
 
 	t.Run("no host FC ports, no nvme command", func(t *testing.T) {
@@ -79,14 +84,16 @@ func TestNvmeOFcEnsureLogin(t *testing.T) {
 		fakeExecuter := mocks.NewMockExecuterInterface(mockCtrl)
 		fakeExecuter.EXPECT().FilepathGlob("/sys/class/fc_host/host*/port_name").Return([]string{}, nil)
 
+		ctx := context.Background()
 		device_connectivity.NewOsDeviceConnectivityNvmeOFc(fakeExecuter, false).EnsureLogin(
-			map[string][]string{nvmeFcTestTargetPort1: nil})
+			ctx, map[string][]string{nvmeFcTestTargetPort1: nil})
 	})
 
 	t.Run("three live paths, the pair that is not live is still discovered", func(t *testing.T) {
 		mockCtrl := gomock.NewController(t)
 		defer mockCtrl.Finish()
 		fakeExecuter := mocks.NewMockExecuterInterface(mockCtrl)
+		ctx := context.Background()
 		expectNvmeFcHostPorts(fakeExecuter)
 		gomock.InOrder(
 			fakeExecuter.EXPECT().ExecuteWithTimeout(gomock.Any(), "nvme", listSubsysArgs).Return(
@@ -99,13 +106,14 @@ func TestNvmeOFcEnsureLogin(t *testing.T) {
 		)
 
 		device_connectivity.NewOsDeviceConnectivityNvmeOFc(fakeExecuter, false).EnsureLogin(
-			map[string][]string{nvmeFcTestTargetPort1: nil, nvmeFcTestTargetPort2: nil})
+			ctx, map[string][]string{nvmeFcTestTargetPort1: nil, nvmeFcTestTargetPort2: nil})
 	})
 
 	t.Run("no live fc path, discover fails, no connect", func(t *testing.T) {
 		mockCtrl := gomock.NewController(t)
 		defer mockCtrl.Finish()
 		fakeExecuter := mocks.NewMockExecuterInterface(mockCtrl)
+		ctx := context.Background()
 		expectNvmeFcHostPorts(fakeExecuter)
 		gomock.InOrder(
 			fakeExecuter.EXPECT().ExecuteWithTimeout(gomock.Any(), "nvme", listSubsysArgs).Return(
@@ -121,7 +129,7 @@ func TestNvmeOFcEnsureLogin(t *testing.T) {
 		)
 
 		device_connectivity.NewOsDeviceConnectivityNvmeOFc(fakeExecuter, false).EnsureLogin(
-			map[string][]string{nvmeFcTestTargetPort1: nil})
+			ctx, map[string][]string{nvmeFcTestTargetPort1: nil})
 	})
 }
 
@@ -164,8 +172,9 @@ func TestNvmeOFcRescanDevices(t *testing.T) {
 		defer mockCtrl.Finish()
 		fakeExecuter := mocks.NewMockExecuterInterface(mockCtrl)
 		fakeExecuter.EXPECT().FilepathGlob("/sys/class/nvme/nvme*").Return(nil, errors.New("glob error"))
+		gater := executer.NewKeyedGater(100)
 
-		err := device_connectivity.NewOsDeviceConnectivityNvmeOFc(fakeExecuter, false).RescanDevices(0, arrayTargetPorts)
+		err := device_connectivity.NewOsDeviceConnectivityNvmeOFc(fakeExecuter, gater, nil, false).RescanDevices(0, arrayTargetPorts)
 		if err != nil {
 			t.Fatalf("expected no error, got %v", err)
 		}
