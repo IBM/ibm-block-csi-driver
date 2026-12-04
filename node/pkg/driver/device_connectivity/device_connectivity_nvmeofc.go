@@ -25,6 +25,8 @@ import (
 	"strings"
 	"time"
 
+	"golang.org/x/sys/unix"
+
 	"github.com/ibm/ibm-block-csi-driver/node/logger"
 	"github.com/ibm/ibm-block-csi-driver/node/pkg/driver/executer"
 	"github.com/ibm/ibm-block-csi-driver/node/pkg/driver/mount"
@@ -423,6 +425,9 @@ func (r OsDeviceConnectivityNvmeOFc) getHostFCPorts() ([]string, error) {
 	return hostPorts, nil
 }
 
+// NVME_IOCTL_RESCAN = _IO('N', 0x46)
+const nvmeIoctlRescan = 0x4e46
+
 // RescanDevices rescans the namespaces of every live NVMe-oFC controller connected to one of the
 // array target ports. The storage does not remove unmapped namespaces from the host, so the scan
 // both discovers newly mapped namespaces and removes the stale ones (kernel nvme_scan_work).
@@ -444,15 +449,37 @@ func (r OsDeviceConnectivityNvmeOFc) RescanDevices(_ context.Context, _ int, arr
 		if !r.isLiveFcCtrlToArray(ctrlPath, arrayTargetPorts) {
 			continue
 		}
-		ctrlDevice := filepath.Join(DevPath, filepath.Base(ctrlPath))
-		out, err := r.Executer.ExecuteWithTimeout(nvmeCmdTimeout, "nvme", []string{"ns-rescan", ctrlDevice})
-		if err != nil {
-			logger.Warningf("NVMe-oFC RescanDevices: nvme ns-rescan %s failed: %v output=%s", ctrlDevice, err, string(out))
+		ctrlName := filepath.Base(ctrlPath)
+		ctrlDevice := filepath.Join(DevPath, ctrlName)
+
+		if err := rescanNvmeController(ctrlPath, ctrlDevice); err != nil {
+			logger.Warningf("NVMe-oFC RescanDevices: rescan %s failed: %v", ctrlDevice, err)
 			continue
 		}
 		rescannedCtrls = append(rescannedCtrls, ctrlDevice)
 	}
 	logger.Infof("NVMe-oFC RescanDevices: rescanned controllers %v of array target ports %v", rescannedCtrls, arrayInitiators)
+	return nil
+}
+
+// rescanNvmeController is a variable so unit tests can replace the ioctl/sysfs access.
+var rescanNvmeController = func(ctrlSysfsPath, ctrlDevice string) error {
+	f, err := os.OpenFile(ctrlDevice, os.O_RDONLY, 0)
+	if err == nil {
+		defer f.Close()
+		if ioctlErr := unix.IoctlSetInt(int(f.Fd()), nvmeIoctlRescan, 0); ioctlErr == nil {
+			return nil
+		}
+	}
+
+	// Fallback to sysfs rescan_controller trigger (available since Linux 4.11)
+	rescanSysfs := filepath.Join(ctrlSysfsPath, "rescan_controller")
+	if sysfsErr := os.WriteFile(rescanSysfs, []byte("1"), 0); sysfsErr != nil {
+		if err != nil {
+			return fmt.Errorf("open %s: %w; sysfs write %s: %v", ctrlDevice, err, rescanSysfs, sysfsErr)
+		}
+		return fmt.Errorf("ioctl and sysfs write %s failed: %w", rescanSysfs, sysfsErr)
+	}
 	return nil
 }
 

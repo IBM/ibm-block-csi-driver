@@ -163,11 +163,23 @@ func TestNvmeOFcRescanDevices(t *testing.T) {
 		expectRead("/sys/class/nvme/nvme3/transport", "fc\n")
 		expectRead("/sys/class/nvme/nvme3/state", "live\n")
 		expectRead("/sys/class/nvme/nvme3/address", "traddr="+nvmeFcTestOtherArray+",host_traddr="+nvmeFcTestHostPort1+"\n")
-		fakeExecuter.EXPECT().ExecuteWithTimeout(gomock.Any(), "nvme", []string{"ns-rescan", "/dev/nvme0"}).Return(nil, nil)
+		// The rescan is done with an ioctl / sysfs write on the controller, not through the executer.
+		rescanned := []string{}
+		restore := device_connectivity.SetRescanNvmeControllerForTest(func(ctrlSysfsPath, ctrlDevice string) error {
+			if ctrlSysfsPath != "/sys/class/nvme/nvme0" {
+				t.Errorf("unexpected controller sysfs path %q", ctrlSysfsPath)
+			}
+			rescanned = append(rescanned, ctrlDevice)
+			return nil
+		})
+		defer restore()
 
 		err := device_connectivity.NewOsDeviceConnectivityNvmeOFc(fakeExecuter, gater, nil, false).RescanDevices(context.Background(), 0, arrayTargetPorts)
 		if err != nil {
 			t.Fatalf("expected no error, got %v", err)
+		}
+		if len(rescanned) != 1 || rescanned[0] != "/dev/nvme0" {
+			t.Fatalf("expected only /dev/nvme0 to be rescanned, got %v", rescanned)
 		}
 	})
 

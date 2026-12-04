@@ -101,3 +101,11 @@ func (r *OsDeviceConnectivityIscsi) DiscoveryScopeKeyForTest(portal string) stri
 func CleanSysfsDataForTest(data []byte) string {
 	return cleanSysfsData(data)
 }
+
+// SetRescanNvmeControllerForTest replaces the ioctl/sysfs based rescanNvmeController with a fake.
+// It returns a function that restores the original.
+func SetRescanNvmeControllerForTest(f func(ctrlSysfsPath, ctrlDevice string) error) func() {
+	orig := rescanNvmeController
+	rescanNvmeController = f
+	return func() { rescanNvmeController = orig }
+}

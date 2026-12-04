@@ -253,9 +253,9 @@ func (r OsDeviceConnectivityNvmeOTcp) RescanDevices(_ context.Context, _ int, ar
 		}
 		ctrlDevice := filepath.Join(DevPath, filepath.Base(ctrlPath))
 		logger.Debugf("NVMe-oTCP RescanDevices: running nvme ns-rescan %s", ctrlDevice)
-		out, err := r.Executer.ExecuteWithTimeout(nvmeCmdTimeout, "nvme", []string{"ns-rescan", ctrlDevice})
-		if err != nil {
-			logger.Warningf("NVMe-oTCP RescanDevices: nvme ns-rescan %s failed: %v output=%s", ctrlDevice, err, string(out))
+
+		if err := rescanNvmeController(ctrlPath, ctrlDevice); err != nil {
+			logger.Warningf("NVMe-oTCP RescanDevices: nvme ns-rescan %s failed: %v", ctrlDevice, err)
 			continue
 		}
 		rescannedCtrls = append(rescannedCtrls, ctrlDevice)
