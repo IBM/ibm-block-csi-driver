@@ -24,6 +24,7 @@ import (
 	"github.com/golang/mock/gomock"
 	"github.com/ibm/ibm-block-csi-driver/node/mocks"
 	"github.com/ibm/ibm-block-csi-driver/node/pkg/driver/device_connectivity"
+	"github.com/ibm/ibm-block-csi-driver/node/pkg/driver/executer"
 )
 
 const (
@@ -193,8 +194,9 @@ func TestNvmeOTcpEnsureLogin(t *testing.T) {
 				gomock.InOrder(expectedCalls...)
 			}
 
-			ctx = context.Background()
-			device_connectivity.NewOsDeviceConnectivityNvmeOTcp(fakeExecuter, false).EnsureLogin(ctx, tc.ipsByArrayInitiator)
+			ctx := context.Background()
+			gater := executer.NewKeyedGater(100)
+			device_connectivity.NewOsDeviceConnectivityNvmeOTcp(fakeExecuter, gater, nil, false).EnsureLogin(ctx, tc.ipsByArrayInitiator)
 		})
 	}
 }

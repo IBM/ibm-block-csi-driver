@@ -165,7 +165,7 @@ func TestNvmeOFcRescanDevices(t *testing.T) {
 		expectRead("/sys/class/nvme/nvme3/address", "traddr="+nvmeFcTestOtherArray+",host_traddr="+nvmeFcTestHostPort1+"\n")
 		fakeExecuter.EXPECT().ExecuteWithTimeout(gomock.Any(), "nvme", []string{"ns-rescan", "/dev/nvme0"}).Return(nil, nil)
 
-		err := device_connectivity.NewOsDeviceConnectivityNvmeOFc(fakeExecuter, gater, nil, false).RescanDevices(0, arrayTargetPorts)
+		err := device_connectivity.NewOsDeviceConnectivityNvmeOFc(fakeExecuter, gater, nil, false).RescanDevices(context.Background(), 0, arrayTargetPorts)
 		if err != nil {
 			t.Fatalf("expected no error, got %v", err)
 		}
@@ -178,7 +178,7 @@ func TestNvmeOFcRescanDevices(t *testing.T) {
 		fakeExecuter.EXPECT().FilepathGlob("/sys/class/nvme/nvme*").Return(nil, errors.New("glob error"))
 		gater := executer.NewKeyedGater(100)
 
-		err := device_connectivity.NewOsDeviceConnectivityNvmeOFc(fakeExecuter, gater, nil, false).RescanDevices(0, arrayTargetPorts)
+		err := device_connectivity.NewOsDeviceConnectivityNvmeOFc(fakeExecuter, gater, nil, false).RescanDevices(context.Background(), 0, arrayTargetPorts)
 		if err != nil {
 			t.Fatalf("expected no error, got %v", err)
 		}
