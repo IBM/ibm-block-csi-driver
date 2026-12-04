@@ -68,7 +68,7 @@ func NewDriver(endpoint string, configFilePath string, hostname string, max_invo
 	osDeviceConnectivityMapping := map[string]device_connectivity.OsDeviceConnectivityInterface{
 		configFile.Connectivity_type.Nvme_over_fc:  device_connectivity.NewOsDeviceConnectivityNvmeOFc(commandExecuter, gater, mount_wrapper, clean_scsi_device),
 		configFile.Connectivity_type.Nvme_over_tcp: device_connectivity.NewOsDeviceConnectivityNvmeOTcp(commandExecuter, gater, mount_wrapper, clean_scsi_device),
-		configFile.Connectivity_type.Fc:            device_connectivity.NewOsDeviceConnectivityFc(commandExecuter, gater, mount_wrapper,  clean_scsi_device),
+		configFile.Connectivity_type.Fc:            device_connectivity.NewOsDeviceConnectivityFc(commandExecuter, gater, mount_wrapper, clean_scsi_device),
 		configFile.Connectivity_type.Iscsi:         device_connectivity.NewOsDeviceConnectivityIscsi(commandExecuter, gater, mount_wrapper, clean_scsi_device),
 	}
 	return &Driver{

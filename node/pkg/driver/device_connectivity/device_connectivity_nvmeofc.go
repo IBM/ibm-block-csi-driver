@@ -272,12 +272,12 @@ func (r OsDeviceConnectivityNvmeOFc) isFindMultipathsOn(ctx context.Context) (bo
 
 	// Req 8: Context is already respected by your MultipathdCmd infra
 	for _, line := range strings.Split(out, "\n") {
-                // e.g. `find_multipaths "on"`, skipping `find_multipaths_timeout -10`
-                fields := strings.Fields(strings.TrimSpace(line))
-                if len(fields) < 2 || fields[0] != "find_multipaths" {
-                        continue
-                }
-                val := strings.ToLower(strings.Trim(fields[1], "\""))
+		// e.g. `find_multipaths "on"`, skipping `find_multipaths_timeout -10`
+		fields := strings.Fields(strings.TrimSpace(line))
+		if len(fields) < 2 || fields[0] != "find_multipaths" {
+			continue
+		}
+		val := strings.ToLower(strings.Trim(fields[1], "\""))
 
 		// In RHEL 7 and newer, valid "on" values include yes, on, or smart
 		result := val == "yes" || val == "on" || val == "smart"
@@ -504,7 +504,7 @@ func normalizeNvmeFcAddress(address string) string {
 }
 
 func (r OsDeviceConnectivityNvmeOFc) GetMpathDevice(ctx context.Context, volumeId string) (string, error) {
-        return r.HelperScsiGeneric.GetMpathDevice(ctx, volumeId)
+	return r.HelperScsiGeneric.GetMpathDevice(ctx, volumeId)
 }
 
 func (r OsDeviceConnectivityNvmeOFc) RemovePhysicalDevice(ctx context.Context, sysDevices []string) error {
