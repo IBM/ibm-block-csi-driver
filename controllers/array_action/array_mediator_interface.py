@@ -528,12 +528,13 @@ class ArrayMediator(ABC):
         raise NotImplementedError
 
     @abstractmethod
-    def delete_replication(self, replication):
+    def delete_replication(self, replication, is_ramen_ear=False):
         """
         This function will disable and delete a volume replication relationship
 
         Args:
-            replication : replication to be deleted
+            replication  : replication to be deleted
+            is_ramen_ear : True for a Ramen EAR request (a volume resolved to its volume group)
 
         Returns:
             None
@@ -546,12 +547,13 @@ class ArrayMediator(ABC):
         raise NotImplementedError
 
     @abstractmethod
-    def promote_replication_volume(self, replication):
+    def promote_replication_volume(self, replication, is_ramen_ear=False):
         """
         This function will promote the role of the volume in the connected system to be primary
 
         Args:
-            replication : replication to be promoted
+            replication  : replication to be promoted
+            is_ramen_ear : True for a Ramen EAR request (a volume resolved to its volume group)
 
         Returns:
             None
@@ -564,12 +566,13 @@ class ArrayMediator(ABC):
         raise NotImplementedError
 
     @abstractmethod
-    def demote_replication_volume(self, replication):
+    def demote_replication_volume(self, replication, is_ramen_ear=False):
         """
         This function will demote the role of the volume in the connected system to be secondary
 
         Args:
-            replication : replication to be demoted
+            replication  : replication to be demoted
+            is_ramen_ear : True for a Ramen EAR request (a volume resolved to its volume group)
 
         Returns:
             None
@@ -578,6 +581,7 @@ class ArrayMediator(ABC):
             ObjectNotFound
             InvalidArgument
             PermissionDenied
+            OperationNotReady
         """
         raise NotImplementedError
 
@@ -598,7 +602,24 @@ class ArrayMediator(ABC):
         raise NotImplementedError
 
     @abstractmethod
-    def get_replication_destination_info(self, object_id, object_uid, dr_mediator=None, force_dr_mediator=False):
+    def is_volume_in_replicated_volume_group(self, volume_id):
+        """
+        Check if the volume is a member of a volume group that has a replication policy assigned.
+
+        Args:
+            volume_id : volume uid (WWN) on the storage
+
+        Returns:
+            bool: True if the volume is in a volume group with a replication policy, False otherwise
+                  (also False if the volume does not exist or replication is not supported)
+
+        Raises:
+            None
+        """
+        raise NotImplementedError
+
+    @abstractmethod
+    def get_replication_destination_info(self, object_id, object_uid):
         """
         Return the destination volume handle string for a volume in the Ramen flow,
         or None if destination is not yet available.
@@ -606,9 +627,6 @@ class ArrayMediator(ABC):
         Args:
             object_id           : internal id of the volume, may be empty for DR site volumes
             object_uid          : vdisk UID, used to resolve internal_id when object_id is empty (DR site)
-            dr_mediator         : open mediator connected to secondary storage
-            force_dr_mediator   : if True, use dr_mediator to resolve destination info even if the
-                                  storage supports resolving it via lsvdisk's replication fields
 
         Returns:
             str: destination volumeHandle (e.g. 'SVC:0;6005076810FD8366F0000000000001CA')

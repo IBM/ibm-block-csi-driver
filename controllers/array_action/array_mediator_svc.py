@@ -3,6 +3,8 @@ from io import StringIO
 from random import choice, randint
 from datetime import datetime, timedelta, timezone
 import time
+from threading import Lock
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import os
 from packaging.version import Version
@@ -38,6 +40,11 @@ from controllers.servers import messages
 
 array_connections_dict = {}
 logger = get_stdout_logger()
+
+# Final sync progress of Ramen EAR demote: (storage endpoint, volume group id) -> state.
+# Module level so that all the pooled connections to a storage share it.
+_ear_demote_states = {}
+_ear_demote_states_lock = Lock()
 
 OBJ_NOT_FOUND = 'CMMVC5753E'
 SNAPSHOT_NOT_EXIST = 'CMMVC9755E'
@@ -353,8 +360,6 @@ class SVCArrayMediator(ArrayMediatorAbstract, VolumeGroupInterface):
                 endpoint)
         self.endpoint = self.endpoint[0]
         self._cluster = None
-        # In-memory map to track demote operations: VG_ID -> first_demote_timestamp
-        self._demote_state_map = {}
 
         logger.debug("in init")
         self._connect()
@@ -1917,11 +1922,35 @@ class SVCArrayMediator(ArrayMediatorAbstract, VolumeGroupInterface):
     def _build_replication_status_message(self, vg_replication, recovery_loc_idx, dr_link_status):
         remote_name = self._getattr_as_str(vg_replication, 'location{}_system_name'.format(recovery_loc_idx))
         remote_status = self._getattr_as_str(vg_replication, 'location{}_status'.format(recovery_loc_idx))
-        within_rpo = self._getattr_as_str(vg_replication, 'location{}_within_rpo'.format(recovery_loc_idx))
+        local_mode = self._getattr_as_str(vg_replication, 'local_dr_replication_mode')
 
-        return svc_messages.REPLICATION_STATUS_MESSAGE.format(
-            dr_link_status, remote_name, remote_status, within_rpo
-        )
+        return svc_messages.REPLICATION_STATUS_MESSAGE.format(local_mode, dr_link_status, remote_name, remote_status)
+
+    def _get_local_system_time_zone(self):
+        # The CLI shows fixed_recovery_point in the time_zone of the system it runs on.
+        # lssystem reports it as '<id> <name>', for example '522 UTC' or '200 Asia/Calcutta'.
+        # Read it on every call, because a pooled connection can outlive a time_zone change.
+        try:
+            systems = self.client.svcinfo.lssystem()
+        except (svc_errors.CommandExecutionError, CLIFailureError) as ex:
+            logger.warning("cannot get the storage time_zone: {}".format(ex))
+            return None
+        time_zone = ''
+        for system in systems:
+            if self._getattr_as_str(system, 'location', '') == 'local':
+                time_zone = self._getattr_as_str(system, 'time_zone', '')
+        time_zone_parts = time_zone.split(None, 1)
+        if len(time_zone_parts) != 2:
+            logger.warning("unexpected storage time_zone '{}'".format(time_zone))
+            return None
+        try:
+            storage_time_zone = ZoneInfo(time_zone_parts[1])
+            logger.debug("storage time_zone from lssystem: '{}', resolved to '{}'".format(
+                time_zone, storage_time_zone))
+            return storage_time_zone
+        except (ZoneInfoNotFoundError, ValueError):
+            logger.warning("cannot resolve storage time_zone '{}'".format(time_zone))
+            return None
 
     def _get_last_sync_time(self, vg_replication, recovery_loc_idx):
         running_recovery_point = self._getattr_as_str(
@@ -1941,16 +1970,25 @@ class SVCArrayMediator(ArrayMediatorAbstract, VolumeGroupInterface):
             vg_replication, 'location{}_fixed_recovery_point'.format(recovery_loc_idx), '')
         if fixed_recovery_point:
             try:
-                last_sync_time = datetime.strptime(fixed_recovery_point,
-                                                   array_settings.FIXED_RECOVERY_POINT_TIME_FORMAT) \
-                    .replace(tzinfo=timezone.utc)
-                logger.debug("DR location {}: last_sync_time '{}' from fixed_recovery_point '{}'".format(
-                    recovery_loc_idx, last_sync_time, fixed_recovery_point))
-                return last_sync_time
+                fixed_recovery_point_time = datetime.strptime(fixed_recovery_point,
+                                                              array_settings.FIXED_RECOVERY_POINT_TIME_FORMAT)
             except ValueError:
                 logger.warning("cannot parse location{}_fixed_recovery_point '{}'".format(
                     recovery_loc_idx, fixed_recovery_point))
                 return None
+            storage_time_zone = self._get_local_system_time_zone()
+            if storage_time_zone is None:
+                logger.warning("DR location {}: cannot convert fixed_recovery_point '{}' to UTC without the storage "
+                               "time_zone, leaving last_sync_time unset".format(recovery_loc_idx,
+                                                                                fixed_recovery_point))
+                return None
+            storage_local_time = fixed_recovery_point_time.replace(tzinfo=storage_time_zone)
+            last_sync_time = storage_local_time.astimezone(timezone.utc)
+            logger.debug("DR location {}: fixed_recovery_point '{}' read in storage time_zone '{}' as '{}', "
+                         "last_sync_time in UTC '{}'".format(
+                             recovery_loc_idx, fixed_recovery_point, storage_time_zone, storage_local_time,
+                             last_sync_time))
+            return last_sync_time
 
         logger.info("No recovery point reported for DR location {}".format(recovery_loc_idx))
         return None
@@ -1983,32 +2021,39 @@ class SVCArrayMediator(ArrayMediatorAbstract, VolumeGroupInterface):
 
         return self._build_replication_info(vg_replication)
 
+    def is_volume_in_replicated_volume_group(self, volume_id):
+        if not self._is_earreplication_supported():
+            return False
+        cli_volume = self._get_cli_volume_by_wwn(volume_id, not_exist_err=False)
+        if not cli_volume:
+            return False
+        cli_volume = self._get_cli_volume(cli_volume.id)
+        volume_group_id = self._getattr_as_str(cli_volume, 'volume_group_id', '')
+        if not volume_group_id:
+            return False
+        replication_policy = self._get_replication_policy(volume_group_id)
+        if not replication_policy:
+            logger.info("volume '{}' is in volume group '{}' without a replication policy".format(
+                cli_volume.name, volume_group_id))
+            return False
+        logger.info("volume '{}' is in volume group '{}' with replication policy '{}'".format(
+            cli_volume.name, volume_group_id, replication_policy))
+        return True
+
     def _is_remote_volume_uid_supported(self, raw_cli_volume):
         return hasattr(raw_cli_volume, 'remote_volume_uid')
 
     @register_csi_plugin()
-    def get_replication_destination_info(self, object_id, object_uid, dr_mediator=None, force_dr_mediator=False):
+    def get_replication_destination_info(self, object_id, object_uid):
         volume_internal_id = object_id if object_id else self._get_volume_internal_id_from_uid(object_uid)
         raw_cli_volume = self._get_cli_volume(volume_internal_id)
 
-        is_remote_uid_supported = self._is_remote_volume_uid_supported(raw_cli_volume)
-        use_replication_fields = is_remote_uid_supported and not force_dr_mediator
-
-        if not use_replication_fields and dr_mediator is None:
+        if not self._is_remote_volume_uid_supported(raw_cli_volume):
             raise array_errors.ReplicationDestinationInfoNotSupportedError(raw_cli_volume.name)
 
-        if use_replication_fields:
-            logger.info("volume '{}': retrieving destination info from remote_volume_uid field in lsvdisk".format(
-                raw_cli_volume.name))
-            return self._get_destination_volume_handle_from_replication_fields(raw_cli_volume)
-
-        if is_remote_uid_supported and force_dr_mediator:
-            logger.info("volume '{}': remote_volume_uid field is supported but force_dr_mediator is set, "
-                        "retrieving destination info using dr mediator instead".format(raw_cli_volume.name))
-        else:
-            logger.info("volume '{}': remote_volume_uid field not supported, "
-                        "retrieving destination info using dr mediator".format(raw_cli_volume.name))
-        return self._get_destination_volume_handle_from_remote(raw_cli_volume, dr_mediator)
+        logger.info("volume '{}': retrieving destination info from remote_volume_uid field in lsvdisk".format(
+            raw_cli_volume.name))
+        return self._get_destination_volume_handle_from_replication_fields(raw_cli_volume)
 
     def _get_destination_volume_handle_from_replication_fields(self, raw_cli_volume):
         volume_group_id = self._getattr_as_str(raw_cli_volume, 'volume_group_id', '')
@@ -2040,24 +2085,6 @@ class SVCArrayMediator(ArrayMediatorAbstract, VolumeGroupInterface):
             name=raw_cli_volume.name,
             array_type=self.array_type
         )
-        return get_volume_id(dest_thin_volume, None)
-
-    def _get_destination_volume_handle_from_remote(self, raw_cli_volume, dr_mediator):
-        source_thin_volume = self._generate_thin_volume_response(raw_cli_volume)
-        volume_name = source_thin_volume.name
-
-        try:
-            dest_cli_volume = dr_mediator._get_cli_volume(volume_name, not_exist_err=False)
-        except Exception as ex:
-            logger.warning("failed to fetch replicated volume '{}' from remote array: {}".format(
-                volume_name, ex))
-            return None
-
-        if not dest_cli_volume:
-            logger.warning("replicated volume '{}' not found on remote array".format(volume_name))
-            return None
-
-        dest_thin_volume = dr_mediator._generate_thin_volume_response(dest_cli_volume)
         return get_volume_id(dest_thin_volume, None)
 
     def _get_replication_policy(self, volume_group_id):
@@ -2133,6 +2160,7 @@ class SVCArrayMediator(ArrayMediatorAbstract, VolumeGroupInterface):
         replication_policy = replication_request.replication_policy
         volume_group_id = replication_request.volume_internal_id
 
+        self._clear_ear_demote_state(volume_group_id)
         self._change_volume_group_policy(volume_group_id)
         self._change_volume_group_policy(volume_group_id, replication_policy)
 
@@ -2165,11 +2193,11 @@ class SVCArrayMediator(ArrayMediatorAbstract, VolumeGroupInterface):
                 logger.warning("failed to delete rcrelationship '{0}': {1}".format(rcrelationship_id, ex))
 
     @register_csi_plugin()
-    def delete_replication(self, replication):
+    def delete_replication(self, replication, is_ramen_ear=False):
         if replication.replication_type == array_settings.REPLICATION_TYPE_MIRROR:
             self._delete_replication(replication.name)
         elif replication.replication_type == array_settings.REPLICATION_TYPE_EAR:
-            self._delete_ear_replication(replication.volume_group_id)
+            self._delete_ear_replication(replication.volume_group_id, is_ramen_ear)
 
     def _delete_replication(self, replication_name):
         rcrelationship = self._get_rcrelationship_by_name(replication_name, not_exist_error=False)
@@ -2179,12 +2207,13 @@ class SVCArrayMediator(ArrayMediatorAbstract, VolumeGroupInterface):
         self._stop_rcrelationship(rcrelationship.id)
         self._delete_rcrelationship(rcrelationship.id)
 
-    def _delete_ear_replication(self, volume_group_id):
+    def _delete_ear_replication(self, volume_group_id, is_ramen_ear=False):
         if not self._is_earreplication_supported():
             logger.info("EAR replication is not supported on the existing storage")
             return
 
-        if self._get_replication_mode(volume_group_id) == array_settings.ENDPOINT_TYPE_RECOVERY:
+        self._clear_ear_demote_state(volume_group_id)
+        if is_ramen_ear and self._get_replication_mode(volume_group_id) == array_settings.ENDPOINT_TYPE_RECOVERY:
             logger.info("volume group '{}' is in recovery mode, skipping policy removal".format(
                 volume_group_id))
             return
@@ -2223,13 +2252,14 @@ class SVCArrayMediator(ArrayMediatorAbstract, VolumeGroupInterface):
         self._promote_replication_endpoint(endpoint_type, rcrelationship.name)
 
     @register_csi_plugin()
-    def promote_replication_volume(self, replication):
+    def promote_replication_volume(self, replication, is_ramen_ear=False):
         if replication.replication_type == array_settings.REPLICATION_TYPE_MIRROR:
             self._promote_replication_volume(replication.name)
         elif replication.replication_type == array_settings.REPLICATION_TYPE_EAR:
             self._promote_ear_replication_volume(
                 replication.volume_group_id,
-                replication_policy=replication.name
+                replication_policy=replication.name,
+                is_ramen_ear=is_ramen_ear
             )
 
     def _promote_replication_volume(self, replication_name):
@@ -2240,31 +2270,31 @@ class SVCArrayMediator(ArrayMediatorAbstract, VolumeGroupInterface):
         endpoint_type = self._get_replication_endpoint_type(rcrelationship)
         self._ensure_endpoint_is_primary(rcrelationship, endpoint_type)
 
-    def _promote_ear_replication_volume(self, volume_group_id, replication_policy=None):
+    def _promote_ear_replication_volume(self, volume_group_id, replication_policy=None, is_ramen_ear=False):
         if not self._is_earreplication_supported():
             logger.info("EAR replication is not supported on the existing storage")
             return
 
-        # Clear demote state if exists (handles case where K8S gave up on demote and decided to promote)
-        if volume_group_id in self._demote_state_map:
-            logger.info("Clearing demote state for volume group %s during promote", volume_group_id)
-            self._demote_state_map.pop(volume_group_id, None)
+        # Writes resume after promote, so a later demote needs a new final sync
+        if self._clear_ear_demote_state(volume_group_id):
+            logger.info("cleared demote state of volume group '{}' during promote".format(volume_group_id))
 
         if self._get_replication_mode(volume_group_id) == array_settings.ENDPOINT_TYPE_RECOVERY:
             logger.info("Changing the local volume group to be an independent copy")
-            self._promote_ear_replication_to_independent(volume_group_id)
+            self._promote_ear_replication_to_independent(volume_group_id, is_ramen_ear)
 
         if self._get_replication_mode(volume_group_id) == array_settings.ENDPOINT_TYPE_INDEPENDENT:
             logger.info("Changing the local volume group to be a production copy")
-            self._promote_ear_replication_to_production(volume_group_id, replication_policy=replication_policy)
+            self._promote_ear_replication_to_production(volume_group_id, replication_policy=replication_policy,
+                                                        is_ramen_ear=is_ramen_ear)
         else:
             logger.info("Can't be promoted because the local volume group is not an independent copy")
 
-    def _promote_ear_replication_to_independent(self, volume_group_id):
+    def _promote_ear_replication_to_independent(self, volume_group_id, is_ramen_ear=False):
         try:
             self._chvolumegroupreplication(volume_group_id, mode=array_settings.ENDPOINT_TYPE_INDEPENDENT)
         except (svc_errors.CommandExecutionError, CLIFailureError) as ex:
-            if EAR_PROMOTE_DIVERGED_COPY_NOT_SYNCED in ex.my_message:
+            if is_ramen_ear and EAR_PROMOTE_DIVERGED_COPY_NOT_SYNCED in ex.my_message:
                 logger.warning("volume group '{}' recovery copy is diverged and not yet synced, "
                                "retrying with accessdivergedcopy flag".format(volume_group_id))
                 self._chvolumegroupreplication(volume_group_id, mode=array_settings.ENDPOINT_TYPE_INDEPENDENT,
@@ -2289,7 +2319,7 @@ class SVCArrayMediator(ArrayMediatorAbstract, VolumeGroupInterface):
         logger.debug("assigned replication policy '{}' to volume group '{}' in partition '{}'".format(
             replication_policy, volume_group_id, partition_name))
 
-    def _promote_ear_replication_to_production(self, volume_group_id, replication_policy=None):
+    def _promote_ear_replication_to_production(self, volume_group_id, replication_policy=None, is_ramen_ear=False):
         if replication_policy:
             vg_replication = self._lsvolumegroupreplication(volume_group_id)
             partition_name = getattr(vg_replication, 'partition_name', '') if vg_replication else ''
@@ -2310,9 +2340,10 @@ class SVCArrayMediator(ArrayMediatorAbstract, VolumeGroupInterface):
                     EAR_PROMOTE_REMOTE_UNREACHABLE,
                 )
             )
-            if is_remote_storage_unreachable:
-                logger.warning("promote failed because remote storage is unreachable/disconnected, accepting promote "
-                               "with volume group '{}' state as independent: {}".format(volume_group_id, ex.my_message))
+            if is_ramen_ear and is_remote_storage_unreachable:
+                logger.warning("DR storage is unreachable, accepting promote of volume group '{}' as an independent "
+                               "copy so that failover succeeds even when the DR link is down: {}".format(
+                                   volume_group_id, ex.my_message))
                 return
 
             is_remote_storage_vg_mode_not_ready = any(
@@ -2332,20 +2363,72 @@ class SVCArrayMediator(ArrayMediatorAbstract, VolumeGroupInterface):
             raise
 
     @register_csi_plugin()
-    def demote_replication_volume(self, replication):
+    def demote_replication_volume(self, replication, is_ramen_ear=False):
         if replication.replication_type == array_settings.REPLICATION_TYPE_MIRROR:
             self._demote_replication_volume(replication.name)
         elif replication.replication_type == array_settings.REPLICATION_TYPE_EAR:
-            self._demote_ear_replication_volume(replication.volume_group_name)
+            self._demote_ear_replication_volume(replication.volume_group_id, replication.volume_group_name,
+                                                is_ramen_ear)
 
     def _demote_replication_volume(self, replication_name):
         rcrelationship = self._get_rcrelationship_by_name(replication_name)
         endpoint_type_to_promote = self._get_replication_other_endpoint_type(rcrelationship)
         self._ensure_endpoint_is_primary(rcrelationship, endpoint_type_to_promote)
 
-    def _demote_ear_replication_volume(self, volume_group_name):
+    def _ear_demote_state_key(self, volume_group_id):
+        return self.endpoint, volume_group_id
+
+    def _get_hosts_by_mapped_volume_in_volume_group(self, volume_group_name):
+        filter_value = 'volume_group_name={}'.format(volume_group_name)
+        cli_volumes = self._lsvdisk_list(filtervalue=filter_value)
+        if not cli_volumes:
+            return None
+        volume_names_by_id = {cli_volume.id: cli_volume.name for cli_volume in cli_volumes}
+
+        hosts_by_mapped_volume = {}
+        for mapping in self.client.svcinfo.lshostvdiskmap():
+            volume_name = volume_names_by_id.get(mapping.get('vdisk_id', ''))
+            if volume_name:
+                hosts_by_mapped_volume.setdefault(volume_name, []).append(mapping.get('name', ''))
+        return hosts_by_mapped_volume
+
+    def _clear_ear_demote_state(self, volume_group_id):
+        with _ear_demote_states_lock:
+            return _ear_demote_states.pop(self._ear_demote_state_key(volume_group_id), None)
+
+    def _wait_until_ear_final_sync_can_cover_all_writes(self, volume_group_id, volume_group_name,
+                                                        volume_group_replication, replication_mode):
+        # Ramen promotes the peer once demote succeeds, so demote must not succeed before the final sync.
+        # The final sync can run only from a production copy while replication runs, so wait otherwise.
+        dr_link_status = getattr(volume_group_replication, 'dr_link_status', '')
+        is_production = replication_mode == array_settings.ENDPOINT_TYPE_PRODUCTION
+        if not is_production or dr_link_status not in array_settings.FINAL_SYNC_DR_LINK_STATES:
+            self._clear_ear_demote_state(volume_group_id)
+            message = "final sync of volume group {} to DR storage cannot complete, replication mode is '{}' " \
+                      "and DR link status is '{}'".format(volume_group_name, replication_mode, dr_link_status)
+            logger.warning("demote waits: {}".format(message))
+            raise array_errors.OperationNotReadyError(message)
+
+        # A final sync covers all writes only when no volume of the volume group is mapped to a host
+        hosts_by_mapped_volume = self._get_hosts_by_mapped_volume_in_volume_group(volume_group_name)
+        if hosts_by_mapped_volume is None or hosts_by_mapped_volume:
+            self._clear_ear_demote_state(volume_group_id)
+            if hosts_by_mapped_volume is None:
+                reason = "its volumes cannot be listed"
+            else:
+                reason = "volumes are still mapped to hosts: {}".format(hosts_by_mapped_volume)
+            message = "final sync of volume group {} waits, {}".format(volume_group_name, reason)
+            logger.warning("demote waits: {}".format(message))
+            raise array_errors.OperationNotReadyError(message)
+
+    def _demote_ear_replication_volume(self, volume_group_id, volume_group_name, is_ramen_ear=False):
         if not self._is_earreplication_supported():
             logger.info("EAR replication is not supported on the existing storage")
+            return
+
+        if not is_ramen_ear:
+            logger.info("skipping demote for volume group '{}': not required for non-Ramen EAR".format(
+                volume_group_name))
             return
 
         # Validate volume group exists
@@ -2354,40 +2437,59 @@ class SVCArrayMediator(ArrayMediatorAbstract, VolumeGroupInterface):
             logger.error("Volume group replication not found for {}".format(volume_group_name))
             raise array_errors.ObjectNotFoundError(volume_group_name)
 
-        if self._get_replication_mode(volume_group_name) == array_settings.ENDPOINT_TYPE_RECOVERY:
-            logger.info("Idempotent case: volume group {} is already in recovery mode, "
-                        "skipping demote".format(volume_group_name))
+        replication_mode = self._get_replication_mode(volume_group_name)
+        if replication_mode == array_settings.ENDPOINT_TYPE_RECOVERY:
+            self._clear_ear_demote_state(volume_group_id)
+            logger.info("volume group {} is a recovery copy, its DR storage is already the production copy, "
+                        "no final sync needed, demote successful".format(volume_group_name))
             return
 
-        dr_link_status = getattr(volume_group_replication, 'dr_link_status', '')
-        if dr_link_status in array_settings.FAILED_DR_LINK_STATES:
-            logger.warning("skipping demote for volume group '{}' as remote storage link status is '{}', "
-                           "checkpoint sync cannot complete".format(volume_group_name, dr_link_status))
+        self._wait_until_ear_final_sync_can_cover_all_writes(volume_group_id, volume_group_name,
+                                                             volume_group_replication, replication_mode)
+
+        # The final sync stays valid until the next promote, so repeated demotes reuse it
+        state_key = self._ear_demote_state_key(volume_group_id)
+        with _ear_demote_states_lock:
+            demote_state = _ear_demote_states.get(state_key)
+            is_first_attempt = demote_state is None
+            if is_first_attempt:
+                demote_state = {'start_time': time.time(), 'is_checkpoint_created': False, 'is_achieved': False}
+                _ear_demote_states[state_key] = demote_state
+            is_checkpoint_created = demote_state['is_checkpoint_created']
+            is_achieved = demote_state['is_achieved']
+
+        if is_achieved:
+            logger.info("Checkpoint already achieved for volume group {}, demote successful".format(
+                volume_group_name))
             return
 
-        # Check if this is first demote attempt or retry
-        if volume_group_name not in self._demote_state_map:
-            # First attempt - create checkpoint and track state
-            self._demote_state_map[volume_group_name] = time.time()
-
+        if is_first_attempt:
             logger.info("First demote attempt for volume group {}, creating checkpoint".format(volume_group_name))
-            self._chvolumegroupreplication(volume_group_name, checkpoint=array_settings.CHECKPOINT)
+            try:
+                self._chvolumegroupreplication(volume_group_name, checkpoint=array_settings.CHECKPOINT)
+            except Exception:
+                self._clear_ear_demote_state(volume_group_id)
+                raise
+            with _ear_demote_states_lock:
+                demote_state['is_checkpoint_created'] = True
+        elif not is_checkpoint_created:
+            # checkpoint_achieved may still refer to an older checkpoint until the new one is created
+            message = "checkpoint of volume group {} is being created".format(volume_group_name)
+            logger.info("demote waits: {}".format(message))
+            raise array_errors.OperationNotReadyError(message)
         else:
-            # Retry - checkpoint already created, just check status
-            first_attempt_time = self._demote_state_map[volume_group_name]
-            elapsed_time = time.time() - first_attempt_time
+            elapsed_time = time.time() - demote_state['start_time']
             logger.info("Retry demote for volume group {}, checking checkpoint status "
-                        "(elapsed time: {:.1f}s)".format(volume_group_name,
-                                                         elapsed_time))
+                        "(elapsed time: {:.1f}s)".format(volume_group_name, elapsed_time))
 
         # Re-fetch after checkpoint creation (or on retry) to get current state
         volume_group_replication = self._lsvolumegroupreplication(volume_group_name)
         checkpoint_achieved = getattr(volume_group_replication, 'checkpoint_achieved', 'no')
 
         if checkpoint_achieved == 'yes':
-            # Success - clear state and return
+            with _ear_demote_states_lock:
+                demote_state['is_achieved'] = True
             logger.info("Checkpoint achieved for volume group {}, demote successful".format(volume_group_name))
-            self._demote_state_map.pop(volume_group_name, None)
             return
         # Checkpoint not ready - raise error to trigger retry with UNAVAILABLE status
         logger.info("Checkpoint not yet achieved for volume group {}, will retry".format(volume_group_name))

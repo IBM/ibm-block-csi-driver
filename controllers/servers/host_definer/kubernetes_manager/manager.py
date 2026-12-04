@@ -392,7 +392,7 @@ class KubernetesManager():
     _PV_LIST_READ_TIMEOUT = int(os.getenv(settings.PV_LIST_READ_TIMEOUT_ENV_VAR, "30").strip())
     _PV_LIST_TIMEOUT = (_PV_LIST_CONNECT_TIMEOUT, _PV_LIST_READ_TIMEOUT)  # (connect_timeout, read_timeout) in seconds
 
-    def get_persistent_volume_by_volume_handle(self, volume_handle):
+    def get_persistent_volume_by_volume_handle(self, volume_handle, raise_on_error=False):
         matched_item = None
         retried_on_410 = False
 
@@ -440,9 +440,13 @@ class KubernetesManager():
 
         except ApiException as ex:
             logger.error(f"Failed to list PersistentVolumes (status={ex.status}): {ex.body}")
+            if raise_on_error:
+                raise
             return None
         except (json.JSONDecodeError, UnicodeDecodeError) as ex:
             logger.error(f"Failed to parse PersistentVolume list response: {ex}")
+            if raise_on_error:
+                raise
             return None
 
         if not matched_item:
