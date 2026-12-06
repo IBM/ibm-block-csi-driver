@@ -815,7 +815,10 @@ class SVCArrayMediator(ArrayMediatorAbstract, VolumeGroupInterface):
         logger.info("creating volume from snapshot. pool: {}".format(pool))
         is_stretch = self._is_stretch_pool(pool)
         vg_pool = pool.split(":")[0] if is_stretch else pool
-        self._create_volume_in_volume_group(name, vg_pool, io_group, source_id)
+        try:
+            self._create_volume_in_volume_group(name, vg_pool, io_group, source_id)
+        except array_errors.VolumeAlreadyExists:
+            logger.warning("VG already existed: {}".format(name))
         cli_volume_id = self._get_cli_volume_id_from_volume_group("volume_group_name", name)
         try:
             # remove vg and leave volume, with name <name>
