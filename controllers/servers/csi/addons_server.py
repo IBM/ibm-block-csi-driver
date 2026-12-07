@@ -9,7 +9,7 @@ from controllers.array_action import errors as array_errors
 from controllers.array_action.storage_agent import get_agent
 from controllers.common.csi_logger import get_stdout_logger
 from controllers.servers import utils
-from controllers.servers.csi.decorators import csi_method, csi_replication_method
+from controllers.servers.csi.decorators import csi_replication_method
 from controllers.servers.csi.exception_handler import build_error_response
 
 logger = get_stdout_logger()
@@ -62,6 +62,7 @@ class ReplicationControllerServicer(pb2_grpc.ControllerServicer):
         utils.validate_addons_request(request, replication_type)
 
         object_type, object_id_info = utils.get_replication_object_type_and_id_info(request)
+        is_ramen_ear = utils.is_ramen_ear_replication(object_type, replication_type)
         connection_info = utils.get_array_connection_info_from_secrets(request.secrets)
 
         with get_agent(connection_info, object_id_info.array_type).get_mediator() as mediator:
@@ -73,7 +74,7 @@ class ReplicationControllerServicer(pb2_grpc.ControllerServicer):
             error_message = self._validate_replication_object(object_type, replication_type)
             if error_message:
                 return build_error_response(error_message, context, grpc.StatusCode.FAILED_PRECONDITION,
-                                            pb2.EnableVolumeReplicationResponse)
+                                            pb2.DisableVolumeReplicationResponse)
 
             replication_request = utils.generate_addons_replication_request(request, replication_type, object_id)
 
@@ -82,7 +83,7 @@ class ReplicationControllerServicer(pb2_grpc.ControllerServicer):
             if replication:
                 logger.info("deleting replication {} with system {}".format(replication.name,
                                                                             replication_request.other_system_id))
-                mediator.delete_replication(replication)
+                mediator.delete_replication(replication, is_ramen_ear)
             else:
                 logger.info("idempotent case. replication is already deleted with system {}"
                             .format(replication_request.other_system_id))
@@ -90,7 +91,7 @@ class ReplicationControllerServicer(pb2_grpc.ControllerServicer):
         return pb2.DisableVolumeReplicationResponse()
 
     @staticmethod
-    def _ensure_volume_role_for_replication(mediator, replication, is_to_promote, force=False):
+    def _ensure_volume_role_for_replication(mediator, replication, is_to_promote, force=False, is_ramen_ear=False):
         if is_to_promote:
             if force:
                 logger.info("Ramen: force-promote requested for replication {}".format(replication.name))
@@ -98,7 +99,12 @@ class ReplicationControllerServicer(pb2_grpc.ControllerServicer):
                 logger.info("idempotent case. volume is already primary")
             else:
                 logger.info("promoting volume for replication {}".format(replication.name))
-                mediator.promote_replication_volume(replication)
+                mediator.promote_replication_volume(replication, is_ramen_ear)
+        elif is_ramen_ear:
+            # Ramen EAR: the mediator decides from the volume group mode, as a non-production mode such as
+            # independent is not secondary and must not be reported as demoted
+            logger.info("demoting Ramen EAR volume group for replication {}".format(replication.name))
+            mediator.demote_replication_volume(replication, True)
         else:
             if replication.is_primary or replication.is_primary is None:
                 logger.info("demoting volume for replication {}".format(replication.name))
@@ -113,6 +119,7 @@ class ReplicationControllerServicer(pb2_grpc.ControllerServicer):
         utils.validate_addons_request(request, replication_type)
 
         object_type, object_id_info = utils.get_replication_object_type_and_id_info(request)
+        is_ramen_ear = utils.is_ramen_ear_replication(object_type, replication_type)
 
         connection_info = utils.get_array_connection_info_from_secrets(request.secrets)
         with get_agent(connection_info, object_id_info.array_type).get_mediator() as mediator:
@@ -124,7 +131,7 @@ class ReplicationControllerServicer(pb2_grpc.ControllerServicer):
             error_message = self._validate_replication_object(object_type, replication_type)
             if error_message:
                 return build_error_response(error_message, context, grpc.StatusCode.FAILED_PRECONDITION,
-                                            pb2.EnableVolumeReplicationResponse)
+                                            response_type)
 
             replication_request = utils.generate_addons_replication_request(request, replication_type, object_id)
 
@@ -139,7 +146,8 @@ class ReplicationControllerServicer(pb2_grpc.ControllerServicer):
             logger.info("found replication {} on system {}".format(replication.name, mediator.identifier))
 
             try:
-                self._ensure_volume_role_for_replication(mediator, replication, is_to_promote, force=request.force)
+                self._ensure_volume_role_for_replication(mediator, replication, is_to_promote, force=request.force,
+                                                         is_ramen_ear=is_ramen_ear)
             except array_errors.OperationNotReadyError as e:
                 # Checkpoint not yet achieved - return UNAVAILABLE to trigger retry
                 logger.info("Operation not ready, will be retried: {}".format(str(e)))
@@ -173,7 +181,7 @@ class ReplicationControllerServicer(pb2_grpc.ControllerServicer):
             error_message = self._validate_replication_object(object_type, replication_type)
             if error_message:
                 return build_error_response(error_message, context, grpc.StatusCode.FAILED_PRECONDITION,
-                                            pb2.EnableVolumeReplicationResponse)
+                                            pb2.ResyncVolumeResponse)
 
             replication_request = utils.generate_addons_replication_request(request, replication_type, object_id)
 
@@ -277,17 +285,9 @@ class ReplicationControllerServicer(pb2_grpc.ControllerServicer):
         utils.validate_secrets(request.secrets)
 
         connection_info = utils.get_array_connection_info_from_secrets(request.secrets)
-        dr_connection_info = utils.get_dr_array_connection_info_from_secrets(request.secrets)
-        force_dr_mediator = utils.should_force_dr_mediator(request.secrets)
 
         with get_agent(connection_info, object_id_info.array_type).get_mediator() as mediator:
-            if dr_connection_info is not None:
-                with get_agent(dr_connection_info, object_id_info.array_type).get_mediator() as dr_mediator:
-                    destination_volume_id = mediator.get_replication_destination_info(
-                        object_id, object_uid, dr_mediator, force_dr_mediator)
-            else:
-                destination_volume_id = mediator.get_replication_destination_info(
-                    object_id, object_uid, None, force_dr_mediator)
+            destination_volume_id = mediator.get_replication_destination_info(object_id, object_uid)
 
         response = pb2.GetReplicationDestinationInfoResponse()
         if destination_volume_id is not None:

@@ -180,7 +180,7 @@ class TestDisableVolumeReplication(BaseReplicationSetUp, CommonControllerTest):
         replication = utils.get_mock_mediator_response_replication(name=REPLICATION_NAME,
                                                                    replication_type=replication_type)
         self.mediator.get_replication.assert_called_once_with(replication_request)
-        self.mediator.delete_replication.assert_called_once_with(replication)
+        self.mediator.delete_replication.assert_called_once_with(replication, False)
 
     def _test_disable_replication_idempotency_succeeds(self, replication_type):
         replication_request = self._prepare_request_params(replication_type)
@@ -246,7 +246,7 @@ class TestPromoteVolume(BaseReplicationSetUp, CommonControllerTest):
         replication = utils.get_mock_mediator_response_replication(name=REPLICATION_NAME,
                                                                    replication_type=REPLICATION_TYPE_MIRROR)
         self._test_promote_replication_succeeds(REPLICATION_TYPE_MIRROR)
-        self.mediator.promote_replication_volume.assert_called_once_with(replication)
+        self.mediator.promote_replication_volume.assert_called_once_with(replication, False)
 
     def test_promote_replication_idempotency_succeeds(self):
         self._test_promote_replication_succeeds(REPLICATION_TYPE_MIRROR, True)
@@ -334,6 +334,25 @@ class TestDemoteVolume(BaseReplicationSetUp, CommonControllerTest):
     def test_demote_ear_replication_fails(self):
         self._test_demote_replication_fails(REPLICATION_TYPE_EAR)
 
+    def test_demote_ramen_ear_replication_not_primary_calls_mediator(self):
+        replication = utils.get_mock_mediator_response_replication(name=REPLICATION_NAME,
+                                                                   replication_type=REPLICATION_TYPE_EAR,
+                                                                   is_primary=False)
+
+        self.servicer._ensure_volume_role_for_replication(self.mediator, replication, is_to_promote=False,
+                                                          is_ramen_ear=True)
+
+        self.mediator.demote_replication_volume.assert_called_once_with(replication, True)
+
+    def test_demote_non_ramen_ear_replication_not_primary_skips_mediator(self):
+        replication = utils.get_mock_mediator_response_replication(name=REPLICATION_NAME,
+                                                                   replication_type=REPLICATION_TYPE_EAR,
+                                                                   is_primary=False)
+
+        self.servicer._ensure_volume_role_for_replication(self.mediator, replication, is_to_promote=False)
+
+        self.mediator.demote_replication_volume.assert_not_called()
+
 
 class TestResyncVolume(BaseReplicationSetUp, CommonControllerTest):
     @property
@@ -392,9 +411,8 @@ class TestGetVolumeReplicationInfo(BaseReplicationSetUp, CommonControllerTest):
         return volume_request
 
     def _make_status_message(self):
-        return svc_messages.REPLICATION_STATUS_MESSAGE.format(
-            DR_LINK_STATUS_RUNNING, "fab3p-118-c", "healthy", "yes"
-        )
+        return svc_messages.REPLICATION_STATUS_MESSAGE.format("production", DR_LINK_STATUS_RUNNING, "fab3p-118-c",
+                                                              "healthy")
 
     def test_get_volume_replication_info_all_fields_populated_succeeds(self):
         replication_status_message = self._make_status_message()
@@ -472,19 +490,17 @@ class TestGetReplicationDestinationInfo(BaseReplicationSetUp, CommonControllerTe
         replication_source.volume.volume_id = volume_id
         self.request.replication_source = replication_source
 
-    def test_get_destination_info_with_dr_mediator_returns_destination_id(self):
+    def test_get_destination_info_returns_destination_id(self):
         destination_id = "{0}:{1};{1}".format("A9000", OTHER_OBJECT_INTERNAL_ID)
-        self.request.secrets["dr_management_address"] = SECRET_MANAGEMENT_ADDRESS_VALUE
         self.mediator.get_replication_destination_info.return_value = destination_id
 
         response = self.servicer.GetReplicationDestinationInfo(self.request, self.context)
 
         self.assertEqual(grpc.StatusCode.OK, self.context.code)
-        self.mediator.get_replication_destination_info.assert_called_once()
+        self.mediator.get_replication_destination_info.assert_called_once_with(OBJECT_INTERNAL_ID, OBJECT_INTERNAL_ID)
         self.assertEqual(destination_id, response.replication_destination.volume.volume_id)
 
     def test_get_destination_info_destination_not_yet_available_returns_empty(self):
-        self.request.secrets["dr_management_address"] = SECRET_MANAGEMENT_ADDRESS_VALUE
         self.mediator.get_replication_destination_info.return_value = None
 
         response = self.servicer.GetReplicationDestinationInfo(self.request, self.context)

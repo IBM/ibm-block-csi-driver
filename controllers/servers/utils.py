@@ -363,34 +363,6 @@ def get_array_connection_info_from_secrets(secrets, topologies=None, system_id=N
     return _get_array_connection_info_from_system_info(system_info, system_id)
 
 
-def get_dr_array_connection_info_from_secrets(secrets):
-    dr_address = secrets.get(servers_settings.SECRET_DR_ARRAY_PARAMETER)
-    if not dr_address:
-        return None
-    dr_secrets = dict(secrets)
-    dr_secrets[servers_settings.SECRET_ARRAY_PARAMETER] = dr_address
-
-    dr_username = secrets.get(servers_settings.SECRET_DR_USERNAME_PARAMETER)
-    dr_password = secrets.get(servers_settings.SECRET_DR_PASSWORD_PARAMETER)
-
-    if dr_username and dr_password:
-        dr_secrets[servers_settings.SECRET_USERNAME_PARAMETER] = dr_username
-        dr_secrets[servers_settings.SECRET_PASSWORD_PARAMETER] = dr_password
-        logger.info("dr_username and dr_password found, using dedicated dr credentials")
-    elif dr_username and not dr_password:
-        logger.warning("dr_username provided but dr_password missing, falling back to primary password")
-    elif dr_password and not dr_username:
-        logger.warning("dr_password provided but dr_username missing, falling back to primary username")
-    else:
-        logger.info("dr_username and dr_password not provided, falling back to primary username and password")
-
-    return _get_array_connection_info_from_system_info(dr_secrets, system_id=None)
-
-
-def should_force_dr_mediator(secrets):
-    return secrets.get(servers_settings.SECRET_DR_FORCE_REMOTE_STORAGE_LOOKUP_PARAMETER, '').lower() == 'true'
-
-
 def get_volume_parameters(parameters, system_id=None):
     return get_object_parameters(parameters, servers_settings.PARAMETERS_VOLUME_NAME_PREFIX, system_id)
 
@@ -457,6 +429,53 @@ def get_virt_snap_func_from_storage_class(source_volume_id):
     logger.debug("virt_snap_func={} from StorageClass '{}'".format(virt_snap_func, storage_class_name))
 
     return virt_snap_func
+
+
+def is_ramen_protected_volume(volume_handle):
+    """
+    Returns False only when the volume is proven not to be protected by Ramen.
+    In any case that cannot be verified, returns True, so the volume is not deleted.
+    """
+    kubernetes_manager = KubernetesManager()
+    persistent_volume = kubernetes_manager.get_persistent_volume_by_volume_handle(volume_handle,
+                                                                                  raise_on_error=True)
+    if not persistent_volume:
+        logger.warning("PersistentVolume with volume handle '{}' was not found, "
+                       "treating it as protected by Ramen".format(volume_handle))
+        return True
+
+    pv_name = persistent_volume.metadata.name
+    annotations = persistent_volume.metadata.annotations or {}
+    destination_volume_handle = annotations.get(servers_settings.RAMEN_DESTINATION_VOLUME_HANDLE_ANNOTATION)
+    if destination_volume_handle:
+        logger.info("PersistentVolume '{}' has annotation '{}': '{}', it is protected by Ramen".format(
+            pv_name, servers_settings.RAMEN_DESTINATION_VOLUME_HANDLE_ANNOTATION, destination_volume_handle))
+        return True
+
+    storage_class_name = persistent_volume.spec.storage_class_name
+    if not storage_class_name:
+        logger.info("PersistentVolume '{}' has no StorageClass, it is not protected by Ramen".format(pv_name))
+        return False
+
+    storage_class = kubernetes_manager.get_storage_class(storage_class_name)
+    if not storage_class:
+        logger.warning("StorageClass '{}' of PersistentVolume '{}' was not found, "
+                       "treating it as protected by Ramen".format(storage_class_name, pv_name))
+        return True
+
+    labels = storage_class.metadata.labels or {}
+    storage_id = labels.get(servers_settings.RAMEN_STORAGE_ID_LABEL)
+    if storage_id:
+        logger.info("StorageClass '{}' of PersistentVolume '{}' has label '{}': '{}', "
+                    "it is protected by Ramen".format(storage_class_name, pv_name,
+                                                      servers_settings.RAMEN_STORAGE_ID_LABEL, storage_id))
+        return True
+
+    logger.info("PersistentVolume '{}' has no annotation '{}' and its StorageClass '{}' has no label '{}', "
+                "it is not protected by Ramen".format(pv_name,
+                                                      servers_settings.RAMEN_DESTINATION_VOLUME_HANDLE_ANNOTATION,
+                                                      storage_class_name, servers_settings.RAMEN_STORAGE_ID_LABEL))
+    return False
 
 
 def get_volume_id(new_volume, system_id):
@@ -1194,8 +1213,12 @@ def get_replication_object_type_and_id_info(request, require_replication_source=
     return object_type, object_id_info
 
 
+def is_ramen_ear_replication(object_type, replication_type):
+    return object_type == servers_settings.VOLUME_TYPE_NAME and replication_type == array_settings.REPLICATION_TYPE_EAR
+
+
 def resolve_ramen_ear_volume_to_volume_group(object_type, object_id_info, replication_type, mediator):
-    if object_type != servers_settings.VOLUME_TYPE_NAME or replication_type != array_settings.REPLICATION_TYPE_EAR:
+    if not is_ramen_ear_replication(object_type, replication_type):
         return object_type, object_id_info
 
     volume_uid = object_id_info.ids.uid
