@@ -10,11 +10,11 @@ packaging==25.0
 base58==2.1.1
 requests==2.33.0
 kubernetes==35.0.0
-setuptools==78.1.1
+setuptools==83.0.0
 
 # A9000 python client
 # pyxcli>=1.2.1
 # SVC python client
-pysvc2==2.0.4
+pysvc2==2.0.5
 # DS8K python client
 pyds8k==1.6.0
