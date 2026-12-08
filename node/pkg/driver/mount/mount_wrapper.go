@@ -1394,8 +1394,8 @@ func readMountsDirect(targetPath string) ([]MountInfo, error) {
 			continue
 		}
 
-		major, errMajor := strconv.Atoi(devParts[0])
-		minor, errMinor := strconv.Atoi(devParts[1])
+		major, errMajor := strconv.ParseUint(devParts[0], 10, 32)
+		minor, errMinor := strconv.ParseUint(devParts[1], 10, 32)
 		if errMajor != nil || errMinor != nil {
 			continue
 		}
