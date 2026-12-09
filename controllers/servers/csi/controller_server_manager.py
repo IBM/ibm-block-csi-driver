@@ -10,6 +10,7 @@ from controllers.common.csi_logger import get_stdout_logger
 from controllers.common.settings import CSI_CONTROLLER_SERVER_WORKERS
 from controllers.servers.csi.addons_server import ReplicationControllerServicer
 from controllers.servers.csi.csi_controller_server import CSIControllerServicer
+from controllers.servers.csi.ransomware_watcher import RansomwareWatcher
 from controllers.servers.csi.volume_group_server import VolumeGroupControllerServicer
 
 logger = get_stdout_logger()
@@ -26,6 +27,7 @@ class ControllerServerManager:
         self.csi_servicer = CSIControllerServicer()
         self.replication_servicer = ReplicationControllerServicer()
         self.volume_group_servicer = VolumeGroupControllerServicer()
+        self.ransomware_watcher = RansomwareWatcher()
 
     def start_server(self):
         max_workers = get_max_workers_count()
@@ -48,6 +50,7 @@ class ControllerServerManager:
 
         controller_server.start()
         logger.debug('Controller Server running ...')
+        self.ransomware_watcher.start()
 
         try:
             while True:

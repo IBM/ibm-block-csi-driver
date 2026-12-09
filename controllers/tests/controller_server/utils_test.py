@@ -5,6 +5,7 @@ from csi_general import csi_pb2
 from mock import patch, Mock, MagicMock
 from munch import Munch
 
+import controllers.array_action.errors as array_errors
 import controllers.servers.utils as utils
 from controllers.array_action.settings import (NVME_OVER_FC_CONNECTIVITY_TYPE,
                                                NVME_OVER_TCP_CONNECTIVITY_TYPE,
@@ -23,6 +24,23 @@ from controllers.tests.utils import get_fake_secret_config
 
 
 class TestUtils(unittest.TestCase):
+
+    def test_get_snapshot_parameters_retention_minutes(self):
+        parameters = {controller_config.PARAMETERS_RETENTION_MINUTES: "120"}
+        self.assertEqual(120, utils.get_snapshot_parameters(parameters, None).retention_minutes)
+
+    def test_get_snapshot_parameters_retention_minutes_default_none(self):
+        self.assertIsNone(utils.get_snapshot_parameters({}, None).retention_minutes)
+
+    def test_get_snapshot_parameters_retention_minutes_by_system_overrides_default(self):
+        parameters = {controller_config.PARAMETERS_RETENTION_MINUTES: "10",
+                      controller_config.PARAMETERS_BY_SYSTEM: json.dumps({"sys1": {"retention_minutes": "30"}})}
+        self.assertEqual(30, utils.get_snapshot_parameters(parameters, "sys1").retention_minutes)
+
+    def test_get_snapshot_parameters_retention_minutes_invalid(self):
+        for value in ("abc", "0", "-5"):
+            with self.assertRaises(array_errors.InvalidArgumentError):
+                utils.get_snapshot_parameters({controller_config.PARAMETERS_RETENTION_MINUTES: value}, None)
 
     def setUp(self):
         self.servicer = CSIControllerServicer()

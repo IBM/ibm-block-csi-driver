@@ -27,6 +27,7 @@ SNAPSHOT_ID_SHOULD_NOT_BE_EMPTY_MESSAGE = 'snapshot id should not be empty'
 SIZE_SHOULD_NOT_BE_NEGATIVE_MESSAGE = 'size should not be negative'
 NO_CAPACITY_RANGE_MESSAGE = 'no capacity range set'
 POOL_IS_MISSING_MESSAGE = 'pool parameter is missing.'
+INVALID_RETENTION_MINUTES_MESSAGE = "retention_minutes must be a positive integer, got '{}'"
 SOURCE_PV_NOT_FOUND_MESSAGE = (
     "Could not find a PersistentVolume with volumeHandle '{}' to resolve virt_snap_func "
     "from its StorageClass."

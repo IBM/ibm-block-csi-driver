@@ -21,6 +21,8 @@ For IBM Storage Virtualize® family storage systems, the `CSI` prefix is added a
 
 NOTE: In IBM Storage Virtualize® partition environments, the flag is ignored — a new method is used for taking snapshots.
 
+- The `retention_minutes` parameter is optional. It is supported only in IBM Storage Virtualize® storage systems when the source volume's StorageClass sets `virt_snap_func: "true"`, and is not supported in partition environments. When set to a positive integer, the value is passed to the storage system as the `addsnapshot -retentionminutes` option when the snapshot is created. For the exact retention behavior, see the IBM Storage Virtualize documentation for your code level.
+
 - To create a stretched snapshot on SAN Volume Controller storage systems, the optional parameter `pool` must be used. Put a colon (:) between the two pools within the `pool` value. For example:
 
   `pool: demo-pool1:demo-pool2`
@@ -40,6 +42,7 @@ parameters:
   pool: demo-pool                    # Optional. Use to create the snapshot on a different pool than the source.
   SpaceEfficiency: thin              # Optional. Use to create the snapshot with a different space efficiency than the source.
   snapshot_name_prefix: demo-prefix  # Optional.
+  retention_minutes: "1440"          # Optional. Minutes the snapshot cannot be deleted on the storage system. Requires virt_snap_func "true".
 
   csi.storage.k8s.io/snapshotter-secret-name: demo-secret
   csi.storage.k8s.io/snapshotter-secret-namespace: default

@@ -23,7 +23,8 @@ import controllers.servers.settings as controller_settings
 from controllers.servers.csi.decorators import register_csi_plugin
 from controllers.array_action.array_action_types import (Volume, Snapshot, Replication, Host,
                                                          VolumeGroup, ThinVolume, ReplicationInfo,
-                                                         ReplicationStatus)
+                                                         ReplicationStatus, VolumeGroupSnapshotInfo,
+                                                         AnomalyDetectionSettings)
 from controllers.array_action.array_mediator_abstract import ArrayMediatorAbstract
 from controllers.array_action.utils import ClassProperty, convert_scsi_id_to_nguid, is_connectivity_type_nvme
 from controllers.array_action.volume_group_interface import VolumeGroupInterface
@@ -50,6 +51,7 @@ OBJ_NOT_FOUND = 'CMMVC5753E'
 SNAPSHOT_NOT_EXIST = 'CMMVC9755E'
 NAME_NOT_EXIST_OR_MEET_RULES = 'CMMVC5754E'
 NON_ASCII_CHARS = 'CMMVC6017E'
+MAX_VOLUME_GROUP_SNAPSHOTS_TO_INSPECT = 50
 INVALID_NAME = 'CMMVC6527E'
 TOO_MANY_CHARS = 'CMMVC5738E'
 VALUE_TOO_LONG = 'CMMVC5703E'
@@ -1239,8 +1241,12 @@ class SVCArrayMediator(ArrayMediatorAbstract, VolumeGroupInterface):
         raise RuntimeError('could not find a volume for {} in site {}'.format(volume_name, pool_site_name))
 
     @register_csi_plugin()
-    def create_snapshot(self, volume_id, snapshot_name, space_efficiency, pool, is_virt_snap_func, partition_name=None):
+    def create_snapshot(self, volume_id, snapshot_name, space_efficiency, pool, is_virt_snap_func, partition_name=None,
+                        retention_minutes=None):
         logger.info("creating snapshot '{0}' from volume '{1}'".format(snapshot_name, volume_id))
+        if retention_minutes and not (is_virt_snap_func and not partition_name):
+            raise array_errors.InvalidArgumentError(
+                "retention_minutes is supported only with the Snapshot function (virt_snap_func: \"true\")")
         source_volume_name = self._get_volume_name_by_wwn(volume_id)
         source_cli_volume = self._get_cli_volume_in_pool_site(source_volume_name, pool)
         if not pool:
@@ -1256,7 +1262,7 @@ class SVCArrayMediator(ArrayMediatorAbstract, VolumeGroupInterface):
                                                                         partition_name)
         elif is_virt_snap_func:
             if self._is_vdisk_support_addsnapshot(volume_id):
-                target_cli_snapshot = self._add_snapshot(snapshot_name, source_cli_volume.id, pool)
+                target_cli_snapshot = self._add_snapshot(snapshot_name, source_cli_volume.id, pool, retention_minutes)
                 snapshot = self._generate_snapshot_response_from_cli_snapshot(target_cli_snapshot, source_cli_volume)
             else:
                 raise array_errors.VirtSnapshotFunctionNotSupportedMessage(volume_id)
@@ -2589,11 +2595,13 @@ class SVCArrayMediator(ArrayMediatorAbstract, VolumeGroupInterface):
                 raise ex
             return None
 
-    def _addsnapshot(self, name, source_volume_id, pool):
+    def _addsnapshot(self, name, source_volume_id, pool, retention_minutes=None):
         kwargs = {
             'volumes': source_volume_id,
             'pool': pool
         }
+        if retention_minutes:
+            kwargs['retentionminutes'] = retention_minutes
         return self._addsnapshotcommon(name, **kwargs)
 
     def _addvgsnapshot(self, name, volume_group):
@@ -2628,8 +2636,8 @@ class SVCArrayMediator(ArrayMediatorAbstract, VolumeGroupInterface):
         filter_value = 'snapshot_name={}'.format(snapshot_name)
         return self._lsvolumesnapshot(filtervalue=filter_value)
 
-    def _add_snapshot(self, snapshot_name, source_id, pool):
-        svc_response = self._addsnapshot(snapshot_name, source_id, pool)
+    def _add_snapshot(self, snapshot_name, source_id, pool, retention_minutes=None):
+        svc_response = self._addsnapshot(snapshot_name, source_id, pool, retention_minutes)
         snapshot_id = self._get_id_from_response(svc_response)
         cli_snapshot = self._get_cli_snapshot_by_id(snapshot_id)
         if cli_snapshot is None:
@@ -3044,7 +3052,8 @@ class SVCArrayMediator(ArrayMediatorAbstract, VolumeGroupInterface):
                            id=cli_volume_group.uid if hasattr(cli_volume_group, "uid") else cli_volume_group.id,
                            internal_id=cli_volume_group.id,
                            volumes=volumes,
-                           partition_name=self._get_partition_name_of_volume_group(cli_volume_group))
+                           partition_name=self._get_partition_name_of_volume_group(cli_volume_group),
+                           anomaly_sequence_number=getattr(cli_volume_group, "anomaly_sequence_number", None) or None)
 
     @register_csi_plugin()
     def create_volume_group(self, name, partition_name):
@@ -3057,6 +3066,101 @@ class SVCArrayMediator(ArrayMediatorAbstract, VolumeGroupInterface):
         if cli_volume_group is None:
             raise array_errors.ObjectNotFoundError(volume_group_id)
         return self._generate_volume_group_response(cli_volume_group)
+
+    # ---- Ransomware Threat Detection (RTD), implemented by the storage system ----------------------------------
+    # The storage system detects the attack, extends the retention of the last good ("golden") volume group
+    # snapshot and can trigger a snapshot by itself. The driver only reads that state and configures the settings.
+
+    def is_anomaly_detection_supported(self):
+        return hasattr(self.client.svcinfo, "lsanomalydetection") \
+               and hasattr(self.client.svcinfo, "lsvolumegroupsnapshot")
+
+    def get_anomaly_detection_settings(self):
+        if not self.is_anomaly_detection_supported():
+            return None
+        cli_settings = self.client.svcinfo.lsanomalydetection().as_single_element
+        if cli_settings is None:
+            return None
+        return AnomalyDetectionSettings(
+            anomaly_snapshot=getattr(cli_settings, "anomaly_snapshot", "off") == "on",
+            anomaly_snapshot_retention_days=int(getattr(cli_settings, "anomaly_snapshot_retention_days", 0) or 0),
+            latest_snapshot_extension_days=int(getattr(cli_settings, "latest_snapshot_extension_days", 0) or 0))
+
+    def change_anomaly_detection(self, anomaly_snapshot=None, anomaly_snapshot_retention_days=None,
+                                 latest_snapshot_extension_days=None):
+        cli_kwargs = {}
+        if anomaly_snapshot is not None:
+            cli_kwargs["anomalysnapshot"] = "on" if anomaly_snapshot else "off"
+        if anomaly_snapshot_retention_days is not None:
+            cli_kwargs["anomalysnapshotretentiondays"] = anomaly_snapshot_retention_days
+        if latest_snapshot_extension_days is not None:
+            cli_kwargs["latestsnapshotextensiondays"] = latest_snapshot_extension_days
+        if not cli_kwargs:
+            return
+        try:
+            self.client.svctask.chanomalydetection(**cli_kwargs)
+        except (svc_errors.CommandExecutionError, CLIFailureError) as ex:
+            logger.debug("Error running chanomalydetection {}".format(self._format_cli_args(cli_kwargs)))
+            if any(msg_id in ex.my_message for msg_id in (NON_ASCII_CHARS, VALUE_TOO_LONG)):
+                raise array_errors.InvalidArgumentError(ex.my_message)
+            raise ex
+
+    def get_volume_group_snapshots(self, volume_group_name):
+        """
+        Returns the volume group snapshots with their anomaly_status, newest first. anomaly_status is only part of
+        the detailed view of lsvolumegroupsnapshot, so each snapshot is read individually (bounded by
+        MAX_VOLUME_GROUP_SNAPSHOTS_TO_INSPECT).
+        """
+        if not self.is_anomaly_detection_supported():
+            return []
+        try:
+            response = self.client.svcinfo.lsvolumegroupsnapshot(
+                filtervalue='volume_group_name={}'.format(volume_group_name))
+        except (svc_errors.CommandExecutionError, CLIFailureError) as ex:
+            if any(msg_id in ex.my_message for msg_id in (OBJ_NOT_FOUND, NAME_NOT_EXIST_OR_MEET_RULES)):
+                return []
+            if any(msg_id in ex.my_message for msg_id in (NON_ASCII_CHARS, VALUE_TOO_LONG)):
+                raise array_errors.InvalidArgumentError(ex.my_message)
+            raise ex
+        concise_snapshots = response.as_list if response is not None else []
+        concise_snapshots = sorted(concise_snapshots, key=lambda snap: getattr(snap, "time", ""), reverse=True)
+        snapshots = []
+        for concise_snapshot in concise_snapshots[:MAX_VOLUME_GROUP_SNAPSHOTS_TO_INSPECT]:
+            detailed = self.client.svcinfo.lsvolumegroupsnapshot(object_id=concise_snapshot.id).as_single_element
+            if detailed is None:
+                continue
+            snapshots.append(VolumeGroupSnapshotInfo(
+                name=detailed.name,
+                id=detailed.id,
+                anomaly_status=getattr(detailed, "anomaly_status", "") or "",
+                creation_time=getattr(detailed, "time", "") or "",
+                expiration_time=getattr(detailed, "expiration_time", "") or ""))
+        return snapshots
+
+    def get_volume_group_snapshot_members(self, volume_group_snapshot_name):
+        """
+        Returns (volume_uid, Snapshot) for every member snapshot of a volume group snapshot. Member snapshots carry
+        the volume group snapshot's name as their snapshot_name (the same lookup _add_vg_snapshot relies on).
+        """
+        members = []
+        for concise_snapshot in self._lsvolumesnapshot_list(
+                filtervalue='snapshot_name={}'.format(volume_group_snapshot_name)):
+            cli_snapshot = self._get_cli_snapshot_by_id(concise_snapshot.snapshot_id)
+            if cli_snapshot is None:
+                continue
+            cli_volume = self._get_cli_volume(cli_snapshot.volume_name)
+            members.append((cli_volume.vdisk_UID,
+                            self._generate_snapshot_response_from_cli_snapshot(cli_snapshot, cli_volume)))
+        return members
+
+    def _lsvolumesnapshot_list(self, **kwargs):
+        try:
+            response = self.client.svcinfo.lsvolumesnapshot(**kwargs)
+        except (svc_errors.CommandExecutionError, CLIFailureError) as ex:
+            if any(msg_id in ex.my_message for msg_id in (OBJ_NOT_FOUND, NAME_NOT_EXIST_OR_MEET_RULES)):
+                return []
+            raise ex
+        return response.as_list if response is not None else []
 
     def verify_volume_group_partition(self, volume_group, partition_name):
         if volume_group.partition_name != partition_name:

@@ -394,6 +394,18 @@ def _str_to_bool(parameter):
     return False
 
 
+def _parse_retention_minutes(raw_value):
+    if raw_value is None or str(raw_value).strip() == "":
+        return None
+    try:
+        retention_minutes = int(str(raw_value).strip())
+    except ValueError:
+        retention_minutes = 0
+    if retention_minutes <= 0:
+        raise array_errors.InvalidArgumentError(messages.INVALID_RETENTION_MINUTES_MESSAGE.format(raw_value))
+    return retention_minutes
+
+
 def get_object_parameters(parameters, prefix_param_name, system_id):
     raw_parameters_by_system = parameters.get(servers_settings.PARAMETERS_BY_SYSTEM)
     system_parameters = {}
@@ -408,13 +420,17 @@ def get_object_parameters(parameters, prefix_param_name, system_id):
     default_virt_snap_func = parameters.get(servers_settings.PARAMETERS_VIRT_SNAP_FUNC)
     virt_snap_func_str = system_parameters.get(servers_settings.PARAMETERS_VIRT_SNAP_FUNC, default_virt_snap_func)
     is_virt_snap_func = _str_to_bool(virt_snap_func_str)
+    default_retention_minutes = parameters.get(servers_settings.PARAMETERS_RETENTION_MINUTES)
+    retention_minutes = _parse_retention_minutes(
+        system_parameters.get(servers_settings.PARAMETERS_RETENTION_MINUTES, default_retention_minutes))
     return ObjectParameters(
         pool=system_parameters.get(servers_settings.PARAMETERS_POOL, default_pool),
         space_efficiency=system_parameters.get(servers_settings.PARAMETERS_SPACE_EFFICIENCY, default_space_efficiency),
         prefix=system_parameters.get(prefix_param_name, default_prefix),
         io_group=system_parameters.get(servers_settings.PARAMETERS_IO_GROUP, default_io_group),
         volume_group=system_parameters.get(servers_settings.PARAMETERS_VOLUME_GROUP, default_volume_group),
-        virt_snap_func=is_virt_snap_func)
+        virt_snap_func=is_virt_snap_func,
+        retention_minutes=retention_minutes)
 
 
 def get_virt_snap_func_from_storage_class(source_volume_id):
@@ -1179,6 +1195,26 @@ def validate_delete_volume_group_request(request):
     _validate_minimum_request_fields(request, ["volume_group_id"])
 
     logger.debug("delete volume group validation finished")
+
+
+def validate_get_volume_group_request(request):
+    logger.debug("validating get volume group request")
+
+    _validate_minimum_request_fields(request, ["volume_group_id"])
+
+    logger.debug("get volume group validation finished")
+
+
+def generate_csi_get_volume_group_response(volume_group, volume_group_context=None):
+    logger.debug("creating get volume group response for volume group : {0}".format(volume_group))
+
+    response = volumegroup_pb2.ControllerGetVolumeGroupResponse(volume_group=volumegroup_pb2.VolumeGroup(
+        volume_group_id=get_volume_group_id(volume_group, None),
+        volume_group_context=volume_group_context or {},
+        volumes=_generate_volumes_response(volume_group.volumes)))
+
+    logger.debug("finished creating get volume group response")
+    return response
 
 
 def validate_modify_volume_group_request(request):

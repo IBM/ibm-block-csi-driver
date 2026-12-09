@@ -234,7 +234,8 @@ class ArrayMediator(ABC):
         raise NotImplementedError
 
     @abstractmethod
-    def create_snapshot(self, volume_id, snapshot_name, space_efficiency, pool, is_virt_snap_func, partition_name=None):
+    def create_snapshot(self, volume_id, snapshot_name, space_efficiency, pool, is_virt_snap_func, partition_name=None,
+                        retention_minutes=None):
         """
         This function should create a snapshot from volume in the storage system.
         Args:
@@ -243,6 +244,7 @@ class ArrayMediator(ABC):
             space_efficiency    : space efficiency (if empty/None, space efficiency taken from source volume)
             pool                : pool to create the snapshot in (if empty/None, pool taken from source volume)
             is_virt_snap_func   : indicate if svc's snapshot function feature is enabled
+            retention_minutes   : minutes the snapshot cannot be deleted (svc snapshot function only, optional)
         Returns:
             Snapshot
         Raises:
