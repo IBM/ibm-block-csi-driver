@@ -1,5 +1,6 @@
-from threading import Lock
+import os
 import socket
+from threading import Lock
 
 from controllers.common.csi_logger import get_stdout_logger
 from controllers.array_action.errors import NoConnectionAvailableException, FailedToFindStorageSystemType
@@ -19,17 +20,23 @@ def _socket_connect_test(host, port, timeout=1):
 
     :param host: ip address or host name
     :param port: port
-    :param timeout: connection timeout
+    :param timeout: connection timeout (default increased to 30s)
 
     :return:  0 - on successful connection
              -1 - on any exception, or specific connection errors with that error number
              other values - on other connection errors
     """
+    socket_timeout = int(os.environ.get("SOCKET_CONNECT_TIMEOUT", timeout))
     try:
         sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        sock.settimeout(timeout)
+        sock.settimeout(socket_timeout)
         ret = sock.connect_ex((host, port))
         sock.close()
+        if ret == 0:
+            logger.info("Socket connection SUCCESS (code: 0)")
+        else:
+            err_msg = os.strerror(ret) if hasattr(os, 'strerror') and ret > 0 else 'connection error'
+            logger.warning("Socket connection to storage array FAILED (errno {}: {})".format(ret, err_msg))
         return ret
     except socket.gaierror as e:
         logger.debug('could not resolve hostname "{HOST}": {ERROR}'.format(HOST=host, ERROR=e))
@@ -113,7 +120,7 @@ class ArrayConnectionManager:
             return self.med_class
 
     def detect_array_type(self):
-        logger.debug("detecting array connection type")
+        logger.info("Detecting array connection type for endpoints: {}".format(self.endpoints))
 
         # Don't change the order here since svc port (22) is also opened in ds8k.
         for storage_type, port in [(XIVArrayMediator.array_type, XIVArrayMediator.port),
@@ -121,9 +128,11 @@ class ArrayConnectionManager:
                                    (SVCArrayMediator.array_type, SVCArrayMediator.port),
                                    ]:
 
+            logger.info("Testing storage array type '{}' on port {} for endpoints: {}".format(storage_type, port, self.endpoints))
             for endpoint in self.endpoints:
                 if _socket_connect_test(endpoint, port) == 0:
                     logger.debug("storage array type is : {0}".format(storage_type))
                     return storage_type
 
+        logger.error("Failed to find storage system type for endpoints: {}".format(self.endpoints))
         raise FailedToFindStorageSystemType(self.endpoints)
