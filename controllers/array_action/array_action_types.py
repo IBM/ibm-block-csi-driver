@@ -41,6 +41,26 @@ class Volume(ArrayObject):
 class VolumeGroup(ArrayObject):
     volumes: list = field(default_factory=list)
     partition_name: str = None
+    # Ransomware Threat Detection: error sequence number of an unfixed anomaly event, if one exists
+    anomaly_sequence_number: str = None
+
+
+@dataclass
+class VolumeGroupSnapshotInfo:
+    """A volume group snapshot as seen by Ransomware Threat Detection."""
+    name: str
+    id: str
+    # "", "retention_extended" (last good copy), "anomalous" or "anomaly_triggered"
+    anomaly_status: str = ""
+    creation_time: str = ""
+    expiration_time: str = ""
+
+
+@dataclass
+class AnomalyDetectionSettings:
+    anomaly_snapshot: bool
+    anomaly_snapshot_retention_days: int
+    latest_snapshot_extension_days: int
 
 
 @dataclass

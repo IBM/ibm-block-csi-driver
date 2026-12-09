@@ -1359,6 +1359,22 @@ class TestArrayMediatorSVC(unittest.TestCase):
     def test_create_snapshot_addsnapshot_success(self):
         self._test_create_snapshot_addsnapshot_success()
 
+    def test_create_snapshot_addsnapshot_with_retention_minutes_success(self):
+        self._prepare_mocks_for_create_snapshot_addsnapshot()
+        self.svc.create_snapshot(common_settings.SOURCE_VOLUME_ID, common_settings.SNAPSHOT_NAME,
+                                 space_efficiency=None, pool=common_settings.DUMMY_POOL1,
+                                 is_virt_snap_func=True, retention_minutes=60)
+        self.svc.client.svctask.addsnapshot.assert_called_once_with(name=common_settings.SNAPSHOT_NAME,
+                                                                    volumes=common_settings.INTERNAL_VOLUME_ID,
+                                                                    pool=common_settings.DUMMY_POOL1,
+                                                                    retentionminutes=60)
+
+    def test_create_snapshot_retention_minutes_without_virt_snap_func_error(self):
+        with self.assertRaises(array_errors.InvalidArgumentError):
+            self.svc.create_snapshot(common_settings.SOURCE_VOLUME_ID, common_settings.SNAPSHOT_NAME,
+                                     space_efficiency=None, pool=common_settings.DUMMY_POOL1,
+                                     is_virt_snap_func=False, retention_minutes=60)
+
     def test_create_snapshot_addsnapshot_no_pool_success(self):
         self._test_create_snapshot_addsnapshot_success(pool="")
 
