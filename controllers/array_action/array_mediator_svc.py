@@ -90,7 +90,7 @@ HOST_NQN = 'nqn'
 HOST_WWPN = 'WWPN'
 HOST_ISCSI_NAME = 'iscsi_name'
 HOST_PORTSET_ID = 'portset_id'
-LIST_HOSTS_CMD_FORMAT = 'lshost {HOST_ID};echo;'
+LIST_HOSTS_CMD_FORMAT = 'lshost {HOST_NAME};echo;'
 HOSTS_LIST_ERR_MSG_MAX_LENGTH = 300
 
 LUN_INTERVAL = 128
@@ -1426,7 +1426,7 @@ class SVCArrayMediator(ArrayMediatorAbstract, VolumeGroupInterface):
     def _get_detailed_hosts_list_cmd(self, host_list):
         writer = StringIO()
         for host in host_list:
-            writer.write(LIST_HOSTS_CMD_FORMAT.format(HOST_ID=host.id))
+            writer.write(LIST_HOSTS_CMD_FORMAT.format(HOST_NAME=host.name))
         return writer.getvalue()
 
     def _get_cli_host(self, id_or_name):
