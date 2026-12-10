@@ -738,7 +738,7 @@ class DS8KArrayMediator(ArrayMediatorAbstract):
 
     def get_nvme_tcp_target_ips(self):
         raise NotImplementedError
-    
+
     def register_plugin(self, unique_key,  metadata):
         return None
 

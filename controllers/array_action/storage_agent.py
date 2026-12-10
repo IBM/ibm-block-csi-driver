@@ -57,7 +57,8 @@ def detect_array_type(endpoints):
         return storage_type
 
     for storage_type, port in array_type_to_port.items():
-        logger.info("Testing storage array type '{}' on port {} for endpoints: {}".format(storage_type, port, endpoints))
+        logger.info("Testing storage array type '{}' on port {} for endpoints: {}".format(
+            storage_type, port, endpoints))
         for endpoint in endpoints:
             if _socket_connect_test(endpoint, port) == 0:
                 logger.info("Detected storage array type: {0} for endpoint: {1}".format(storage_type, endpoint))
