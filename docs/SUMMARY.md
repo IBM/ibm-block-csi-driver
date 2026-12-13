@@ -100,6 +100,7 @@
         * [Promoting a volume group](content/using/promoting_vg.md)
         * [Deleting a VolumeGroup with a replication policy](content/using/delete_vg.md)
         * [Removing a PVC from a volume group with a replication policy](content/using/removing_pvc_vg.md)
+    * [Using the CSI driver with Ramen disaster recovery](content/using/using_ramen_dr.md)
     * [Sample configurations for running a stateful container](content/using/sample_stateful_container.md)
 * [Troubleshooting](content/troubleshooting/troubleshooting.md)
     * [Log and status collection](content/troubleshooting/log_status_collect.md)
