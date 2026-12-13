@@ -2316,14 +2316,15 @@ class SVCArrayMediator(ArrayMediatorAbstract, VolumeGroupInterface):
         self._promote_replication_endpoint(endpoint_type, rcrelationship.name)
 
     @register_csi_plugin()
-    def promote_replication_volume(self, replication, is_ramen_ear=False):
+    def promote_replication_volume(self, replication, is_ramen_ear=False, force=False):
         if replication.replication_type == array_settings.REPLICATION_TYPE_MIRROR:
             self._promote_replication_volume(replication.name)
         elif replication.replication_type == array_settings.REPLICATION_TYPE_EAR:
             self._promote_ear_replication_volume(
                 replication.volume_group_id,
                 replication_policy=replication.name,
-                is_ramen_ear=is_ramen_ear
+                is_ramen_ear=is_ramen_ear,
+                force=force
             )
 
     def _promote_replication_volume(self, replication_name):
@@ -2334,7 +2335,8 @@ class SVCArrayMediator(ArrayMediatorAbstract, VolumeGroupInterface):
         endpoint_type = self._get_replication_endpoint_type(rcrelationship)
         self._ensure_endpoint_is_primary(rcrelationship, endpoint_type)
 
-    def _promote_ear_replication_volume(self, volume_group_id, replication_policy=None, is_ramen_ear=False):
+    def _promote_ear_replication_volume(self, volume_group_id, replication_policy=None, is_ramen_ear=False,
+                                        force=False):
         if not self._is_earreplication_supported():
             logger.info("EAR replication is not supported on the existing storage")
             return
@@ -2350,7 +2352,7 @@ class SVCArrayMediator(ArrayMediatorAbstract, VolumeGroupInterface):
         if self._get_replication_mode(volume_group_id) == array_settings.ENDPOINT_TYPE_INDEPENDENT:
             logger.info("Changing the local volume group to be a production copy")
             self._promote_ear_replication_to_production(volume_group_id, replication_policy=replication_policy,
-                                                        is_ramen_ear=is_ramen_ear)
+                                                        is_ramen_ear=is_ramen_ear, force=force)
         else:
             logger.info("Can't be promoted because the local volume group is not an independent copy")
 
@@ -2383,7 +2385,8 @@ class SVCArrayMediator(ArrayMediatorAbstract, VolumeGroupInterface):
         logger.debug("assigned replication policy '{}' to volume group '{}' in partition '{}'".format(
             replication_policy, volume_group_id, partition_name))
 
-    def _promote_ear_replication_to_production(self, volume_group_id, replication_policy=None, is_ramen_ear=False):
+    def _promote_ear_replication_to_production(self, volume_group_id, replication_policy=None,
+                                               is_ramen_ear=False, force=False):
         if replication_policy:
             vg_replication = self._lsvolumegroupreplication(volume_group_id)
             partition_name = getattr(vg_replication, 'partition_name', '') if vg_replication else ''
@@ -2404,6 +2407,13 @@ class SVCArrayMediator(ArrayMediatorAbstract, VolumeGroupInterface):
                     EAR_PROMOTE_REMOTE_UNREACHABLE,
                 )
             )
+            if is_ramen_ear and is_remote_storage_unreachable and force:
+                # A force-promote is used to restart replication, which needs the DR storage, so it must not
+                # succeed while the volume group stays independent
+                logger.warning("DR storage is unreachable, force-promote of volume group '{}' cannot restart "
+                               "replication, replication operator will retry: {}".format(volume_group_id,
+                                                                                         ex.my_message))
+                raise array_errors.ForcePromoteDrStorageUnreachableError(volume_group_id, ex.my_message)
             if is_ramen_ear and is_remote_storage_unreachable:
                 logger.warning("DR storage is unreachable, accepting promote of volume group '{}' as an independent "
                                "copy so that failover succeeds even when the DR link is down: {}".format(

@@ -99,7 +99,7 @@ class ReplicationControllerServicer(pb2_grpc.ControllerServicer):
                 logger.info("idempotent case. volume is already primary")
             else:
                 logger.info("promoting volume for replication {}".format(replication.name))
-                mediator.promote_replication_volume(replication, is_ramen_ear)
+                mediator.promote_replication_volume(replication, is_ramen_ear, force)
         elif is_ramen_ear:
             # Ramen EAR: the mediator decides from the volume group mode, as a non-production mode such as
             # independent is not secondary and must not be reported as demoted
