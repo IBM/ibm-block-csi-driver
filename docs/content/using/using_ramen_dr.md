@@ -31,19 +31,27 @@ Ramen supports several approaches for protecting and replicating application res
 
 ## Requirements
 
-- **Container Orchestration Platform:** Kubernetes **1.34 or above**, or OpenShift
-  Container Platform (OCP) **4.19 or above**
+- **OpenShift Container Platform (OCP):** Version **5.0**
 
-- **IBM Block CSI Driver:** Version **1.15.0 or above**
+- **IBM Block CSI Driver:** Version **1.15.0**
+
+- **Data Foundation (DF):** Version **5.0.3**. It contains the Ramen operators for
+  the hub cluster and the managed clusters.
 
 - **IBM Storage Virtualize (SVC):** Version **9.2.0.0 or above**, which supports the
   `remote_volume_uid` field in `lsvdisk`
 
+- **Multipath on the worker nodes:** On both managed clusters, configure multipath for the
+  IBM storage system as described in
+  [Settings for Linux hosts](https://www.ibm.com/docs/en/flashsystem-5x00/9.2.0?topic=system-requirements-attaching-systems-hosts-running-linux).
+  Setting `no_path_retry` to `5` is **required**.
 
 ## Installation and Configuration
 
-- **Ramen:** For installation, configuration, and usage instructions, refer to the
-  [Ramen documentation](https://github.com/RamenDR/ramen/blob/main/README.md#getting-started).
+- **Ramen:** Install the Ramen operators from Data Foundation (DF). For configuration
+  and usage instructions, refer to the Ramen
+  [configuration guide](https://github.com/RamenDR/ramen/blob/main/docs/configure.md)
+  and [usage guide](https://github.com/RamenDR/ramen/blob/main/docs/usage.md).
 
 - **IBM Block CSI Driver:** For installation, configuration, and usage instructions,
   refer to the
@@ -52,7 +60,7 @@ Ramen supports several approaches for protecting and replicating application res
 ## How Ramen Replication Works with IBM Block CSI Driver
 The IBM Block CSI Driver supports Ramen **Regional DR (Async)** using Enhanced
 Asynchronous Replication (EAR), which replicates at the **Volume Group (VG) level**.
-Replication is supported for both VGs **inside a storage partition** and VGs
+Replication is supported for a VG **inside a storage partition** and for a VG
 **outside a storage partition**.
 
 ### Replication flow
@@ -74,6 +82,11 @@ on `VolumeReplication`:
      (recovery) copy.
    - **Demote** does not change the replication state of the VG. It waits until
      the data of the VG is synced to the other storage system.
+
+**Note:** **Primary** and **secondary** in Ramen correspond to the **production** and
+**recovery** states of the VG on the storage system, respectively. The VG can also be
+in the **independent** state: host I/O to its volumes is active, but the data is not
+replicated to the other storage system.
 
 ### PVC selection rule
 A VG must be protected as a whole by a single DRPC:
@@ -102,7 +115,7 @@ Replication is supported for a VG **outside a storage partition** and a VG
 | | VG outside a partition | VG inside a partition |
 |---|---|---|
 | **Storage setup** | Partnership between the two storage systems. | A partition on each storage system, with a DR link configured between the two partitions. |
-| **Replication policy** | Topology `2-site-async-dr`. Create it on the primary storage system; it is created automatically on the secondary. | Topology `async-dr`. Create it in the partition on **each** storage system, with the name set in the VolumeReplicationClass `replication_policy` parameter. On the secondary storage system, you must also assign it to the replicated VG yourself (see [Before you start (VG inside a partition)](#before-you-start-vg-inside-a-partition)). |
+| **Replication policy** | Topology `2-site-async-dr`. Create it on the primary storage system; it is created automatically on the secondary. | Topology `async-dr`. Create it in the partition on **each** storage system, with the name set in the VolumeReplicationClass `replication_policy` parameter. On the secondary storage system, you must also assign it to the replicated VG (see [Before you start (VG inside a partition)](#before-you-start-vg-inside-a-partition)). |
 | **Secret** | No `partition_name` field. | Must include the `partition_name` field, set to the partition of the VG. This applies to the Secret of the StorageClass and to the Secret of the VolumeReplicationClass. |
 
 ## Using Ramen with IBM Block CSI Driver
@@ -131,10 +144,9 @@ The procedure follows the lifecycle of the workload:
 
 ---
 ### Step 1: Enable DR Protection
-Complete the following in order. The steps assume that the PVCs do not exist
-yet. If they already exist, read
-[If the PVCs already exist](#if-the-pvcs-already-exist) before you start: it
-lists three additional tasks and the steps where you complete them.
+Complete the following in order. If the workload and its PVCs already exist, use
+[Enable DR Protection for an Existing Workload](#enable-dr-protection-for-an-existing-workload)
+instead.
 
 | Step | Where | What |
 |---|---|---|
@@ -176,6 +188,16 @@ lists three additional tasks and the steps where you complete them.
    You set this VG name in the StorageClass `volume_group` parameter on **both**
    managed clusters in 1.2.
 
+   **Do not use a `VolumeGroup` CR** to create this VG or to add volumes to it.
+   Add volumes to the VG only through the StorageClass `volume_group` parameter
+   or, for existing PVCs, directly on the storage system. The volume group
+   operator keeps only the volumes of the PVCs that match the CR in the VG, and
+   removes the others, so they are no longer replicated. It also adds a finalizer
+   to the matching PVCs, which blocks their deletion during Failover and
+   Relocate. If the PVCs of the workload were already added to a VG with a
+   `VolumeGroup` CR, remove the CR from Kubernetes first (see
+   [Task 1: Remove the VolumeGroup CR from Kubernetes](#task-1-remove-the-volumegroup-cr-from-kubernetes)).
+
 #### 1.2 Configure the managed clusters
 On **each** managed cluster, create a Secret, a StorageClass, and a
 VolumeReplicationClass. They must meet the following rules:
@@ -190,17 +212,15 @@ VolumeReplicationClass. They must meet the following rules:
   the RPO alert of the replication policy from 1.1. The DRPolicy
   `schedulingInterval` (1.3) must be the same value, written the same way (for
   example, `5m` on both, not `5m` on one and `300s` on the other), because Ramen
-  compares the two values as text.
-- **Reclaim policy:** `Retain` is the preferred StorageClass `reclaimPolicy`.
-  `Delete` is also supported. During Failover and Relocate, Ramen removes the PVCs
-  from the old primary cluster. With either policy, the volumes are **not** deleted
-  from the storage system and stay part of the replicated VG:
-
-  - **`Retain`:** The PVs stay on the old primary cluster in the `Released` state.
-    Before you move the workload back to that cluster, delete these `Released` PVs.
-    See [PV restore blocked when returning to a previous primary cluster](#b-pv-restore-blocked-when-returning-to-a-previous-primary-cluster).
-  - **`Delete`:** The PVs are deleted from the old primary cluster. The CSI Driver
-    skips the deletion of their volumes on the storage system.
+  compares the two values as text. Write it as a whole number followed by one
+  unit: `m` for minutes, `h` for hours, or `d` for days (for example, `5m`, `1h`,
+  or `1d`). This is the only format that the DRPolicy accepts, so values such as
+  `300s` or `1h30m` cannot be used.
+- **Reclaim policy:** Use `reclaimPolicy: Retain`. During Failover and Relocate,
+  the PVCs on the old primary cluster are deleted. With `Retain`, their PVs stay
+  there in the `Released` state, and their volumes stay on the storage system in
+  the replicated VG. When the workload moves back to that cluster, Ramen reuses
+  these `Released` PVs, so no cleanup is needed.
 
 **Ramen labels:** Ramen uses the following labels to pair the StorageClass and
 VolumeReplicationClass of one managed cluster with those of the other.
@@ -484,66 +504,212 @@ oc get pod,pvc,volumereplication -n <namespace>
 On the primary storage system, check that the replication policy is assigned to
 the VG that the PVCs belong to.
 
-#### If the PVCs already exist
-Use this section if the PVCs that you want to protect already exist on
-`<managed-cluster-1>`. Ramen can protect them only when their volumes are in the
-VG. Follow steps 1.1 to 1.6, and complete the following three tasks at the steps
-where they are marked:
+---
 
-**a) Add the volumes to the VG (in 1.1)**
+### Enable DR Protection for an Existing Workload
+Use this procedure instead of Step 1 when the workload and its PVCs are already
+running on `<managed-cluster-1>`. Ramen can protect the PVCs only when their
+volumes are in the VG. The tasks below reuse parts of Step 1; each task names
+the Step 1 section to follow.
 
-After you create the VG in 1.1, add the volume of each PVC to it on the storage
-system of `<managed-cluster-1>`. For a VG inside a storage partition, add them in
-that partition. Do this before you create the DRPC in 1.5, while the VG does not
-yet have a replication policy.
+Complete the following tasks in order.
 
-1. Get the volume ID of the PVC. The PV `spec.csi.volumeHandle` ends with
-   `<volume-id>;<volume-uid>`:
+| Task | Where | What |
+|---|---|---|
+| 1 | `<managed-cluster-1>` | Only if a `VolumeGroup` CR selects the PVCs: remove the CR from Kubernetes. The VG and its volumes stay on the storage system. |
+| 2 | Storage systems | Set up replication and the replication policy, and put the volumes of the PVCs in the VG. |
+| 3 | Each managed cluster | Create the Secret, StorageClass, and VolumeReplicationClass, and change the PVs to `Retain`. |
+| 4 | Hub cluster | Create the DRClusters and the DRPolicy. |
+| 5 | `<managed-cluster-1>` | Label the PVCs. |
+| 6 | Hub cluster | Create the DRPC. |
+| 7 | Hub and managed clusters | Verify that the workload is protected. |
+
+#### Task 1: Remove the VolumeGroup CR from Kubernetes
+Check whether a `VolumeGroup` CR selects any PVC of the workload. Such a PVC has
+the `volumegroup.storage.ibm.io/pvc-protection` finalizer:
 
 ```bash
-oc get pv <pv-name> -o jsonpath='{.spec.csi.volumeHandle}{"\n"}'
+oc get pvc -n <namespace> -o custom-columns=NAME:.metadata.name,FINALIZERS:.metadata.finalizers
 ```
 
-2. Add the volume to the VG:
+- **No PVC has this finalizer:** Skip Task 1 and continue with Task 2.
+- **A PVC has this finalizer:** Complete Task 1. Ramen cannot protect PVCs that a
+  `VolumeGroup` CR selects: the volume group operator keeps only the volumes of
+  these PVCs in the VG of the CR, and its finalizer blocks their deletion during
+  Failover and Relocate (see [1.1 Prepare the storage systems](#11-prepare-the-storage-systems)).
+
+**Note:** Task 1 removes the `VolumeGroup` and `VolumeGroupContent` objects and
+the finalizer from **Kubernetes only**. It does **not** remove the VG or its
+volumes from the storage system, and it does not move any volume. The volumes
+stay in the VG, and this VG becomes the VG that Ramen protects. The steps are
+the same for a VG outside and inside a storage partition.
+
+**Important:** Complete the steps in order. Do not delete the `VolumeGroup` CR
+before step 2 of this task.
+
+1. Get the following details of the `VolumeGroup` CR that selects the PVCs:
+   its label selector, its `VolumeGroupContent`, and the name of its VG on the
+   storage system. The VG name is the part of `volumeGroupHandle` after `;`:
 
 ```bash
-chvdisk -volumegroup <volume-group-name> <volume-id>
+oc get volumegroup -n <namespace>
+oc get volumegroup <volume-group-cr-name> -n <namespace> -o jsonpath='{.spec.source.selector}{"\n"}'
+oc get volumegroup <volume-group-cr-name> -n <namespace> -o jsonpath='{.spec.source.volumeGroupContentName}{"\n"}'
+oc get volumegroupcontent <volume-group-content-name> -n <namespace> -o jsonpath='{.spec.source.volumeGroupHandle}{"\n"}'
 ```
 
-**b) Re-create the StorageClass of the PVCs (in 1.2)**
+2. Set the deletion policy of the `VolumeGroupContent` to `Retain`, so that the
+   VG is kept on the storage system:
 
-On `<managed-cluster-1>`, the PVCs use a StorageClass without the `volume_group`
-parameter and without the Ramen labels. The labels of a StorageClass can be
-changed, but its parameters cannot. To add the parameter, delete the StorageClass
-and create it again with the **same name** and the same settings, adding:
+```bash
+oc patch volumegroupcontent <volume-group-content-name> -n <namespace> --type merge \
+  -p '{"spec":{"volumeGroupDeletionPolicy":"Retain"}}'
+oc get volumegroupcontent <volume-group-content-name> -n <namespace> -o jsonpath='{.spec.volumeGroupDeletionPolicy}{"\n"}'
+```
 
-- The `volume_group: <volume-group-name>` parameter.
-- The `ramendr.openshift.io/storageid` and `ramendr.openshift.io/replicationid`
-  labels (see **Ramen labels** in 1.2).
+   The second command prints `Retain`.
 
-Deleting the StorageClass does not affect the PVCs and PVs that already exist, and
-the PVCs keep referring to it by name.
+3. Delete the `VolumeGroup` CR, and then its `VolumeGroupContent`:
 
-The existing PVCs do not need the `volume_group` parameter to be protected,
-because the CSI Driver finds the VG of each volume on the storage system. You add
-it anyway so that any PVC that you create later from this StorageClass is created
-in the VG. Give such a PVC the common label too, so that the DRPC protects it (see
-[PVC selection rule](#pvc-selection-rule)).
+```bash
+oc delete volumegroup <volume-group-cr-name> -n <namespace>
+oc delete volumegroupcontent <volume-group-content-name> -n <namespace>
+```
 
-**c) Label the PVCs (in 1.4)**
+   The PVCs are not deleted.
 
-Your PVCs already exist, so you do not create them in 1.4. Add the common label to
-**all PVCs** of the VG instead:
+4. From each PVC of the workload, remove the following:
+   - **The finalizer `volumegroup.storage.ibm.io/pvc-protection`.** Remove only
+     this finalizer, and keep the other finalizers of the PVC. Once the
+     `VolumeGroup` CR is deleted, no controller removes this finalizer.
+   - **The label that the `VolumeGroup` CR used to select the PVCs.** This is
+     the label in the selector that you got in step 1. For example, if the
+     selector is `{"matchLabels":{"vg-name":"db"}}`, remove the `vg-name` label
+     from each PVC. Otherwise, a new `VolumeGroup` CR with the same selector
+     would select the PVCs again.
+
+5. Check that no PVC has the finalizer, and that the VG on the storage system
+   still contains the volumes of all the PVCs of the workload, and no other
+   volumes (see [PVC selection rule](#pvc-selection-rule)):
+
+```bash
+oc get pvc -n <namespace> -o custom-columns=NAME:.metadata.name,STATUS:.status.phase,FINALIZERS:.metadata.finalizers
+lsvdisk -filtervalue volume_group_name=<volume-group-name>
+```
+
+   Each `vdisk_UID` matches the `<volume-uid>` at the end of the
+   `spec.csi.volumeHandle` of a PV of the workload.
+
+In the following tasks, `<volume-group-name>` is this VG.
+
+#### Task 2: Prepare the storage systems
+Section [1.1 Prepare the storage systems](#11-prepare-the-storage-systems)
+has three items: (1) set up replication between the storage systems, (2) create
+the replication policy, and (3) create the VG.
+
+- **If you completed Task 1:** Complete items 1 and 2 of 1.1 only. Do not create
+  a VG (item 3) and do not add volumes: the VG from Task 1 already contains the
+  volumes of the PVCs. Continue with Task 3.
+- **If you skipped Task 1:** Complete items 1, 2, and 3 of 1.1. Then, on the
+  storage system of `<managed-cluster-1>`, add the volume of each PVC to the VG.
+  For a VG inside a storage partition, add them in that partition:
+
+  1. Get the volume ID of the PVC. The PV `spec.csi.volumeHandle` ends with
+     `<volume-id>;<volume-uid>`:
+
+     ```bash
+     oc get pv <pv-name> -o jsonpath='{.spec.csi.volumeHandle}{"\n"}'
+     ```
+
+  2. Add the volume to the VG:
+
+     ```bash
+     chvdisk -volumegroup <volume-group-name> <volume-id>
+     ```
+
+  Add all the volumes before you create the DRPC in Task 6, while the VG does
+  not yet have a replication policy.
+
+#### Task 3: Configure the managed clusters
+Follow [1.2 Configure the managed clusters](#12-configure-the-managed-clusters),
+with the following differences on `<managed-cluster-1>`:
+
+- **StorageClass:** Delete the StorageClass that the PVCs use, and create it
+  again with the **same name** and the same settings, adding the
+  `volume_group: <volume-group-name>` parameter and the Ramen labels from 1.2.
+  It must be re-created because the parameters of a StorageClass cannot be
+  changed. The existing PVCs and PVs are not affected, and the PVCs keep
+  referring to the StorageClass by name.
+
+  The `volume_group` parameter is used **only when a new PVC is created** from
+  this StorageClass: the CSI Driver creates the volume of the new PVC in the VG.
+  It has no effect on the existing PVCs, whose volumes are already in the VG
+  (Task 1 or Task 2). Give each new PVC the label from Task 5 too, so that the
+  DRPC protects it (see [PVC selection rule](#pvc-selection-rule)).
+
+- **PVs:** The existing PVs keep the reclaim policy that they were created with.
+  If it is `Delete`, change it to `Retain` (see **Reclaim policy** in 1.2):
+
+```bash
+oc patch pv <pv-name> -p '{"spec":{"persistentVolumeReclaimPolicy":"Retain"}}'
+```
+
+#### Task 4: Create the DRClusters and the DRPolicy
+Follow [1.3 Create the DRClusters and the DRPolicy](#13-create-the-drclusters-and-the-drpolicy).
+
+#### Task 5: Label the PVCs
+Add a common label to **all PVCs** of the VG (see
+[PVC selection rule](#pvc-selection-rule)). The DRPC selects the PVCs by this
+label:
 
 ```bash
 oc label pvc <pvc-name> -n <namespace> appname=<app-name>
 ```
+
+#### Task 6: Create the DRPC
+Create the DRPC according to how the workload was deployed:
+
+- **Deployed with an ACM Subscription:** Follow [1.5 Create the DRPC](#15-create-the-drpc). The DRPC
+  references the existing Placement of the workload.
+- **Deployed with an Argo CD ApplicationSet:** Create the DRPC for its Placement.
+  See
+  [GitOps Applications](https://github.com/RamenDR/ramen/blob/main/docs/usage.md#gitops-applications-recommended)
+  in the Ramen documentation.
+- **Deployed with `kubectl`, `oc`, Helm, an operator, or any other method without
+  ACM or Argo CD:** Protect the workload as a discovered application. See
+  [Discovered Applications](https://github.com/RamenDR/ramen/blob/main/docs/usage.md#discovered-applications)
+  in the Ramen documentation.
+
+In each case, set the DRPC `pvcSelector` to the label that you added to the PVCs
+in Task 5 (for example, `appname: <app-name>`).
+
+#### Task 7: Verify DR protection
+Follow [1.6 Verify DR protection](#16-verify-dr-protection).
 
 ---
 
 ### Step 2: Failover or Relocate
 Both operations are started on the **hub**, either from the ACM console or by
 patching the DRPC with the CLI.
+
+#### Before you start
+On the hub cluster, check that the `Protected` condition of the DRPC is `True`:
+
+```bash
+oc get drpc <drpc-name> -n <namespace> -o jsonpath='{.status.conditions[?(@.type=="Protected")].status}{"\n"}{.status.conditions[?(@.type=="Protected")].message}{"\n"}'
+```
+
+`Protected` is `True` only when the VRG on the primary cluster reports all of the
+following:
+
+- The `VolumeReplication` of every PVC is Primary.
+- The `VolumeReplication` of every PVC has `status.destinationVolumeID` set: the
+  ID of its volume on the other storage system.
+- Every PVC has a last sync time.
+- The Kubernetes resources of the workload are stored in the S3 store.
+
+If it is not `True`, its message shows which of these is still missing. Wait until
+it is `True`, then start the Failover or Relocate.
 
 #### Before you start (VG inside a partition)
 For a VG **outside** a partition, the replication policy is created automatically on
@@ -560,16 +726,15 @@ the secondary storage system:
    VolumeReplicationClass `replication_policy` parameter, if it does not exist yet.
 2. Assign the policy to the replicated VG.
 
-If the policy exists but is not assigned, the CSI Driver assigns it during
+If the policy exists but is not assigned, the CSI Driver also assigns it during
 promote. If the policy does not exist, the promote fails and the
 `VolumeReplication` reports an error that asks you to create the policy.
 
 #### 2.1 Failover (unplanned)
 Moves the workload from `<managed-cluster-1>` to `<managed-cluster-2>` when
-`<managed-cluster-1>` is unavailable. Ramen first **promotes** the VG on
-`<managed-cluster-2>`, which makes it the primary copy. When `<managed-cluster-1>`
-is reachable, Ramen cleans up the workload there and **demotes** the VG on
-`<managed-cluster-1>`.
+`<managed-cluster-1>` is unavailable. First, the VG on `<managed-cluster-2>` is
+**promoted**, which makes it the primary copy. When `<managed-cluster-1>` is reachable,
+the workload there is cleaned up, and the VG on `<managed-cluster-1>` is **demoted**.
 
 - **ACM console:** Go to **Applications**, open the actions menu of the
   application, and select **Failover application**. Select `<managed-cluster-2>`
@@ -603,6 +768,15 @@ the VRG remains, in the **Secondary** state.
 oc get pod,pvc,vrg,volumereplication -n <namespace>
 ```
 
+If the storage systems could not reach each other during the Failover, the
+progression stays at `Cleaning Up` until you restart replication from
+`<managed-cluster-2>` to `<managed-cluster-1>`. See
+[VG left independent after a Failover during a storage link outage](#a-vg-left-independent-after-a-failover-during-a-storage-link-outage).
+
+If the worker nodes use NVMe with native multipath, this step may need manual
+cleanup on the storage system and on the worker nodes. See
+[Failover cleanup does not complete with NVMe native multipath](#c-failover-cleanup-does-not-complete-with-nvme-native-multipath).
+
 **c) DRPC status (hub)**
 
 Check that the DRPC phase is `FailedOver` and the progression is `Completed`.
@@ -613,19 +787,20 @@ oc get drpc <drpc-name> -n <namespace> -o wide
 
 **d) VG replication mode on storage (optional)**
 
-Check that the VG is now **primary** on the storage system of `<managed-cluster-2>`
-and **secondary** on the storage system of `<managed-cluster-1>`.
+Check that the VG is now the **production** copy on the storage system of
+`<managed-cluster-2>` and the **recovery** copy on the storage system of
+`<managed-cluster-1>`.
 
 #### 2.3 Relocate (planned)
-Moves the workload back from `<managed-cluster-2>` to `<managed-cluster-1>`. Ramen
-first cleans up the workload and **demotes** the VG on `<managed-cluster-2>`, which
-waits until all its data is synced to the storage system of `<managed-cluster-1>`.
-Ramen then **promotes** the VG on `<managed-cluster-1>`, which makes it the primary
-copy.
+Moves the workload back from `<managed-cluster-2>` to `<managed-cluster-1>`. First, the
+workload on `<managed-cluster-2>` is cleaned up, and the VG there is **demoted**, which
+waits until all its data is synced to the storage system of `<managed-cluster-1>`. Then
+the VG on `<managed-cluster-1>` is **promoted**, which makes it the primary copy.
 
 Relocate starts only when both managed clusters are reachable, the cleanup of the
-previous Failover or Relocate has completed, and the VRG on the current primary
-cluster reports that its data is protected.
+previous Failover or Relocate of this workload (this DRPC) has completed, and the
+VRG of this workload on the current primary cluster reports that its data is ready
+and its Kubernetes resources are stored in the S3 store.
 
 - **ACM console:** Go to **Applications**, open the actions menu of the
   application, and select **Relocate application**. Select `<managed-cluster-1>`
@@ -666,10 +841,11 @@ Check that the DRPC phase is `Relocated` and the progression is `Completed`.
 oc get drpc <drpc-name> -n <namespace> -o wide
 ```
 
-**d) VG replication roles on storage (optional)**
+**d) VG replication mode on storage (optional)**
 
-Check that the VG is now **primary** on the storage system of `<managed-cluster-1>`
-and **secondary** on the storage system of `<managed-cluster-2>`.
+Check that the VG is now the **production** copy on the storage system of
+`<managed-cluster-1>` and the **recovery** copy on the storage system of
+`<managed-cluster-2>`.
 
 ---
 
@@ -686,6 +862,10 @@ the Secondary and then the Primary, together with the `VolumeReplication` object
 of the workload. The CSI Driver then removes the replication policy from the VG on
 the storage system of the current primary cluster, so the storage system stops
 replicating the VG.
+
+On the storage system of the current primary cluster, the VG and its volumes
+remain, and the workload keeps using them. On the storage system of the other
+cluster, the storage system deletes the replicated VG and its volumes.
 
 **Important:** Do not remove the
 `cluster.open-cluster-management.io/experimental-scheduling-disable` annotation
@@ -711,130 +891,163 @@ oc get pod,pvc,vrg,volumereplication -n <namespace>
 ```
 
 3. **(Optional)** On the storage system of the current primary cluster, check that
-   the VG no longer has a replication policy.
+   the VG no longer has a replication policy. On the storage system of the other
+   cluster, check that the replicated VG and its volumes no longer exist.
 
 ## Troubleshooting
 
-### A) Recovering from a Storage Link Outage
+### A. VG left independent after a Failover during a storage link outage
+**When it occurs:**
 
-#### VG left independent after a Failover during a storage link outage
-**When it occurs:** Cluster A or its storage system goes down, and you fail over
-the workload to cluster B. Cluster B is now the primary in Ramen. However, while
-the storage link is down, the VG on the storage system of B cannot become the
-production copy: it stays in the **independent** state. When A and its storage
-system come back, the VG is still independent, so replication from B to A does not
-resume on its own.
+1. Cluster A or its storage system goes down, and you fail over the workload to
+   cluster B. The workload now runs on B.
+2. The storage system of B cannot reach the storage system of A, so the VG on B
+   cannot become the production copy. It becomes **independent** instead: the
+   workload can use its data on B, but the data is not replicated to A.
+3. When the storage system of A is back and connected again, its VG also becomes
+   independent. Each storage system now has its own copy of the data, and nothing is
+   replicated between them.
 
-**Identify the state:** On cluster B, check the `Replicating` condition of any VR
-of the workload:
+Replication does not restart on its own. The workload runs on B, so B has the
+current data, and you must restart replication **from B to A**.
 
-```bash
-oc get volumereplication <vr-name> -n <namespace> -o jsonpath='{.status.conditions[?(@.type=="Replicating")].status}{"\n"}{.status.conditions[?(@.type=="Replicating")].message}{"\n"}'
-```
+**What you see on the hub cluster:** The Failover does not complete. The DRPC
+progression stays at `Cleaning Up`, and its `PeerReady` condition stays `False`.
+This is expected: the VG on A cannot be demoted while it is independent. The
+Failover completes after you restart replication from B to A. Until then, you cannot
+relocate the workload back to A.
 
-The VG is independent when the status is `False` and the message shows
-`local mode is independent`, for example:
-`PersistentVolumeClaim is not replicating: local mode is independent, DR link is <dr-link-status>, DR storage <system-name> is <status>`
+**Identify the state:** Check the replication mode of the VG in either of the
+following ways:
 
-This condition is refreshed only once per `schedulingInterval` of the
-VolumeReplicationClass, or once per hour if `schedulingInterval` is set in days.
-If the interval is long, the condition may still show the state from before A came
-back. In that case, check the replication mode of the VG directly on the storage
-system of B before you continue.
+- **a. On the storage system of B**, if you have access to it. This shows the current
+  state. The VG is independent when `local_dr_replication_mode` is `independent`:
 
-**Recover:** On cluster B, force-promote the VG by labeling **one** VR of the
-workload. The VR has the same name as its PVC, and its desired state must be
-`primary`. Since the CSI Driver acts on the **entire VG**, one VR is enough.
+  ```bash
+  lsvolumegroupreplication <volume-group-name>
+  ```
 
-```bash
-oc label volumereplication <vr-name> -n <namespace> ramen.io/force-promote=true --overwrite
-```
+- **b. On the hub cluster**, check the message of the `ReplicationHealthy`
+  condition of the DRPC:
 
-The force-promote makes the VG on B the production copy, and replication from B
-to A resumes.
+  ```bash
+  oc get drpc <drpc-name> -n <namespace> -o jsonpath='{.status.conditions[?(@.type=="ReplicationHealthy")].message}{"\n"}'
+  ```
 
-**Label behavior:**
+  The VG is independent when the message shows `local mode is independent`:
 
-- **On success:** The label is set back to `false`. This is expected.
-- **On failure:** The label stays `true`, the error is shown in the
-  `status.message` field of the VR, and the promote is retried. It is retried
-  every 10 seconds while the VG on the storage system of A is not yet
-  independent. For other errors, the wait between retries grows up to about 16
-  minutes. To retry immediately, set the label to `false` and then back to `true`.
-- **On a VR that is not Primary:** The label is set back to `false` without a
-  promote.
+  ```
+  VolumeReplication for PVC <namespace>/<pvc-name>: PersistentVolumeClaim is not replicating: local mode is independent, DR link is <dr-link-status>, DR storage <system-name> is <status>
+  ```
 
-**Verify:** The label is `false`, and about 15 seconds later the `Replicating`
-condition is `True` and its message shows `local mode is production`. If you have
-access to the storage systems, also check that the VG is the production copy on
-the storage system of B and the recovery copy on the storage system of A.
+  Ramen copies this message from the `VolumeReplication` objects on cluster B, where
+  it is refreshed every half `schedulingInterval` of the VolumeReplicationClass. So it
+  can still show the state from before A came back.
 
-```bash
-oc get volumereplication <vr-name> -n <namespace> -o jsonpath='{.metadata.labels.ramen\.io/force-promote}{"\n"}'
-```
+**Restart replication from B to A:** You do this by making the VG on B the
+production copy. The VG on A then becomes the recovery copy and receives the data
+from B.
 
-**Note:** Newer Ramen versions also report the `Replicating` state on the hub, in
-the `ReplicationHealthy` condition of the DRPC.
+First, check that both of the following are true:
 
-#### Relocate does not complete during a storage link outage
-Before Relocate promotes the VG on the target cluster, it demotes the VG on the
-current primary cluster. The demote completes only after all the data of the VG
-is synced to the target storage system. This sync runs only when the VG is the
-**production** copy and the DR link status is `running` or
-`running_missing_connectivity`. In any other state, the demote is retried every
-15 seconds, and the Relocate waits.
+- The storage system of A is back and connected to the storage system of B.
+- The workload no longer runs on cluster A.
 
-On the current primary cluster, the VR shows the reason:
+**Attention:** Restarting replication from B to A replaces the data of the VG on A
+with the data from B. Data that was written on A but never replicated to B is lost.
+
+Then make the VG on B the production copy, in **one** of the following ways. Option a
+is recommended. Use option b if you do not have access to the storage system of B.
+
+- **a. On the storage system of B (recommended)**, run:
+
+  ```bash
+  chvolumegroupreplication -mode production <volume-group-name>
+  ```
+
+  No change is needed on the cluster.
+
+- **b. On cluster B**, force-promote the VG by labeling **one** VR of the workload.
+  The VR has the same name as its PVC, and its desired state must be `primary`.
+  Since the CSI Driver acts on the **entire VG**, one VR is enough.
+
+  ```bash
+  oc label volumereplication <vr-name> -n <namespace> ramen.io/force-promote=true --overwrite
+  ```
+
+  **Label behavior:**
+
+  - **On success:** The label is set back to `false`. This is expected.
+  - **On failure:** The label stays `true`, the VR `status.message` shows the
+    error, and the promote is retried. It is retried every 10 seconds while the
+    storage system of A reports that its VG is not yet independent, that it is not
+    ready, or an internal error. For other errors, such as the storage system of A
+    being unreachable, the wait between retries grows up to about 16 minutes. To
+    retry at once, set the label to `false` and back to `true`.
+  - **On a VR that is not Primary:** The label is set back to `false` without a
+    promote.
+
+  Check that the label is `false`:
+
+  ```bash
+  oc get volumereplication <vr-name> -n <namespace> -o jsonpath='{.metadata.labels.ramen\.io/force-promote}{"\n"}'
+  ```
+
+**Verify:**
+
+- **Replication:** On the storage systems, check that the VG is the production copy
+  on B and the recovery copy on A. Without storage access, run the command in
+  **Identify the state** (b): the message shows that the VolumeReplication
+  resources are replicating. If you used option a, this can take up to half the
+  `schedulingInterval`.
+- **Failover:** On the hub cluster, check that the DRPC progression is `Completed`
+  and `PEER READY` is `True`:
+
+  ```bash
+  oc get drpc <drpc-name> -n <namespace> -o wide
+  ```
+
+### B. Relocate does not complete
+Relocate first demotes the VG on the current primary cluster, and only then
+promotes it on the target cluster. The demote waits until all the data of the
+VG is synced to the target storage system, and it is retried every 15 seconds
+until then. While the demote waits, the Relocate does not complete.
+
+The following issues can keep the demote waiting. To find which one applies,
+check the message of a VR of the workload on the current primary cluster:
 
 ```bash
 oc get volumereplication <vr-name> -n <namespace> -o jsonpath='{.status.message}{"\n"}'
 ```
 
-The message is similar to:
-`final sync of volume group <volume-group-name> to DR storage cannot complete, replication mode is '<mode>' and DR link status is '<dr-link-status>'`
+| Message | Cause | Resolution |
+|---|---|---|
+| `final sync of volume group <volume-group-name> to DR storage cannot complete, replication mode is '<mode>' and DR link status is '<dr-link-status>'` | The VG is in the **independent** state, or the DR link status is not `running` or `running_missing_connectivity`. | Restore the DR link to `running`. If the VG is independent, make it the production copy. |
+| `final sync of volume group <volume-group-name> waits, volumes are still mapped to hosts: <hosts>` | Volumes of the VG are still mapped to the listed hosts, so new writes are still possible. | 1. Check that the pods of the workload on the current primary cluster are deleted.<br>2. If they are deleted, check whether the VG contains a volume of a PVC that this DRPC does not protect and that another application uses. If it does, this is not supported (see [PVC selection rule](#pvc-selection-rule)).<br>The demote continues once no volume of the VG is mapped to a host. |
 
-**Resolution:**
+In each case, the Relocate continues on its own once the cause is resolved.
 
-- **DR link down or suspended:** Restore the connectivity or resolve the storage
-  error. The Relocate then continues on its own.
-- **VG in the independent state:** Force-promote the VG on the current primary
-  cluster, as described above. The Relocate then continues.
-- **Current primary cluster or its storage system unavailable:** Use Failover
-  instead of Relocate.
+### C. Failover cleanup does not complete with NVMe native multipath
+**When it occurs:** The worker nodes of the old primary cluster connect to the volumes
+over NVMe with **native** NVMe multipath.
 
-### B) PV restore blocked when returning to a previous primary cluster
+After a Failover, the VG on the old primary cluster becomes the recovery copy, so the worker
+nodes can no longer access its volumes. To clean up the workload, these volumes must be
+unmounted and detached from the worker nodes. This can hang because the volumes are not
+accessible.
 
-#### When it occurs
-The StorageClass uses `reclaimPolicy: Retain`. You run a Failover or Relocate from
-cluster A to cluster B, and later move back to cluster A.
+**What you see:**
 
-When the PVCs are removed from A during the Failover or Relocate to B, their PVs
-are not deleted, because the StorageClass uses `reclaimPolicy: Retain`. Instead,
-the PVs stay on A in the `Released` state.
+- **On the old primary cluster:**
+  - Pods of the workload may stay in the `Terminating` state, and one or more
+    VolumeAttachments of the workload are not deleted.
+  - The current state of the VRG stays `Unknown` and does not change to `Secondary`, and one
+    or more `VolumeReplication` resources stay `Primary`.
+- **On the hub cluster:** The DRPC progression stays at `Cleaning Up`.
 
-When you later move back to A, the VRG on A becomes Primary and Ramen restores the
-PVs from the backup. The restore fails because PVs with the same names already
-exist on A.
+**What to do:** Manual cleanup may be needed for the volume mappings on the storage system of
+the old primary cluster, and for the volume mounts and devices on its worker nodes.
 
-#### Symptoms
-- The Failover or Relocate does not complete.
-- On cluster A, the `ClusterDataReady` condition of the VRG is `False`:
-
-```bash
-oc get vrg <vrg-name> -n <namespace> -o jsonpath='{.status.conditions[?(@.type=="ClusterDataReady")].message}{"\n"}'
-```
-  The message is similar to:
-  `failed to restore all []v1.PersistentVolume. Total/Restored N/0`
-
-#### Resolution
-On cluster A, delete the `Released` PVs of the protected PVCs. Ramen retries the
-restore automatically and recreates the PVs from the backup. Once the PVs are
-deleted, check that `ClusterDataReady` becomes `True` and the Failover or Relocate
-progresses.
-
-**Note:** Delete only PVs in the `Released` state that belong to the protected
-PVCs. Deleting a PV removes only the Kubernetes object. Because the reclaim policy
-is `Retain`, the volume stays on the storage system.
-
-**Prevention:** Before you move back to a cluster, delete the `Released` PVs of the
-protected PVCs on that cluster.
+Once the pods and VolumeAttachments are removed, the Failover continues on its own: the VG on
+the old primary cluster is demoted, the PVCs of the workload there are removed, and the VRG
+becomes `Secondary`. The DRPC progression then changes to `Completed`.
