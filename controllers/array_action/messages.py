@@ -96,6 +96,8 @@ UNSUPPORTED_PARAMETER_THROUGH_PARTITION = "The parameter {} is not supported whe
 CANNOT_CHANGE_HOST_PROTOCOL_BECAUSE_OF_MAPPED_PORTS = "The host protocol cannot be changed"\
     " because the host {} has ports configured."
 
+FORCE_PROMOTE_DR_STORAGE_UNREACHABLE_ERROR_MESSAGE = "Force-promote cannot restart replication of volume " \
+    "group {0}, the DR storage is unreachable: {1}"
 SECONDARY_STORAGE_TRANSITION_TO_PRODUCTION_NOT_READY_ERROR_MESSAGE = "Secondary storage is not yet ready to " \
     "transition to production after becoming independent: {0}"
 

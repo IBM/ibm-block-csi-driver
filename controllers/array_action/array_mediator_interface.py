@@ -565,13 +565,14 @@ class ArrayMediator(ABC):
         raise NotImplementedError
 
     @abstractmethod
-    def promote_replication_volume(self, replication, is_ramen_ear=False):
+    def promote_replication_volume(self, replication, is_ramen_ear=False, force=False):
         """
         This function will promote the role of the volume in the connected system to be primary
 
         Args:
             replication  : replication to be promoted
             is_ramen_ear : True for a Ramen EAR request (a volume resolved to its volume group)
+            force        : True for a force-promote request
 
         Returns:
             None
