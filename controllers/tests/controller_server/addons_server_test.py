@@ -223,8 +223,9 @@ class TestPromoteVolume(BaseReplicationSetUp, CommonControllerTest):
     def tested_method_response_class(self):
         return pb2.PromoteVolumeResponse
 
-    def _test_promote_replication_succeeds(self, replication_type, is_primary=False):
+    def _test_promote_replication_succeeds(self, replication_type, is_primary=False, force=False):
         replication_request = self._prepare_request_params(replication_type)
+        self.request.force = force
         self._prepare_replication_mocks(replication_type=replication_type, is_primary=is_primary)
 
         self.servicer.PromoteVolume(self.request, self.context)
@@ -246,7 +247,13 @@ class TestPromoteVolume(BaseReplicationSetUp, CommonControllerTest):
         replication = utils.get_mock_mediator_response_replication(name=REPLICATION_NAME,
                                                                    replication_type=REPLICATION_TYPE_MIRROR)
         self._test_promote_replication_succeeds(REPLICATION_TYPE_MIRROR)
-        self.mediator.promote_replication_volume.assert_called_once_with(replication, False)
+        self.mediator.promote_replication_volume.assert_called_once_with(replication, False, False)
+
+    def test_promote_replication_passes_force_to_mediator(self):
+        replication = utils.get_mock_mediator_response_replication(name=REPLICATION_NAME,
+                                                                   replication_type=REPLICATION_TYPE_MIRROR)
+        self._test_promote_replication_succeeds(REPLICATION_TYPE_MIRROR, force=True)
+        self.mediator.promote_replication_volume.assert_called_once_with(replication, False, True)
 
     def test_promote_replication_idempotency_succeeds(self):
         self._test_promote_replication_succeeds(REPLICATION_TYPE_MIRROR, True)
