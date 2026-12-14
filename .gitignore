@@ -11,3 +11,7 @@ csi_general/
 /.run/
 docs/.vscode/settings.json
 .bob/
+t5-move.yaml
+.github/prompts/plan-nvmeTcpSupport.prompt.md
+build_img.sh
+scale-test
