@@ -2072,6 +2072,7 @@ class SVCArrayMediator(ArrayMediatorAbstract, VolumeGroupInterface):
             status_message=dr_status_message
         )
 
+    @register_csi_plugin()
     def get_last_async_snapshot_info(self, volume_group_id):
         logger.info("get_last_async_snapshot_info: called for volume_group_id='{}'".format(volume_group_id))
 
