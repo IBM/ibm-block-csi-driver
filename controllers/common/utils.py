@@ -15,6 +15,9 @@ from controllers.common.csi_logger import get_stdout_logger
 
 logger = get_stdout_logger()
 
+# Only these hostdefiner config keys are reported in call home metadata
+HOSTDEFINER_REPORTED_KEYS = ('allowDelete', 'connectivityType')
+
 
 def set_current_thread_name(name):
     """
@@ -61,13 +64,14 @@ def _get_config_map_info():
     else:
         result['csi_ctrl_config'] = json.loads(cfgmap)
 
-    # Config map for hostdefiner
+    # Config map for hostdefiner (only the allowed keys are reported)
     #
     cfgmap = os.environ.get('CSI_HOSTDEFINER_CONFIG')
     if not cfgmap or cfgmap == 'null':
         result['csi_hd_config'] = {}
     else:
-        result['csi_hd_config'] = json.loads(cfgmap)
+        hd_config = json.loads(cfgmap)
+        result['csi_hd_config'] = {key: hd_config[key] for key in HOSTDEFINER_REPORTED_KEYS if key in hd_config}
 
     return result
 
