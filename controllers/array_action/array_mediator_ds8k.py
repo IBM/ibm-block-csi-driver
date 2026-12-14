@@ -688,19 +688,22 @@ class DS8KArrayMediator(ArrayMediatorAbstract):
     def get_last_async_snapshot_info(self, volume_group_id):
         raise NotImplementedError
 
-    def get_replication_destination_info(self, object_id, object_uid, dr_mediator=None, force_dr_mediator=False):
+    def is_volume_in_replicated_volume_group(self, volume_id):
+        return False
+
+    def get_replication_destination_info(self, object_id, object_uid):
         raise NotImplementedError
 
     def create_replication(self, replication_request):
         raise NotImplementedError
 
-    def delete_replication(self, replication):
+    def delete_replication(self, replication, is_ramen_ear=False):
         raise NotImplementedError
 
-    def promote_replication_volume(self, replication):
+    def promote_replication_volume(self, replication, is_ramen_ear=False):
         raise NotImplementedError
 
-    def demote_replication_volume(self, replication):
+    def demote_replication_volume(self, replication, is_ramen_ear=False):
         raise NotImplementedError
 
     def create_host(self, host_name, initiators, connectivity_type, io_group, partition_name=None, port_set=None):
