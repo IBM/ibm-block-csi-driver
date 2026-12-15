@@ -2105,17 +2105,23 @@ class SVCArrayMediator(ArrayMediatorAbstract, VolumeGroupInterface):
         cli_volume = self._get_cli_volume_by_wwn(volume_id, not_exist_err=False)
         if not cli_volume:
             return False
-        cli_volume = self._get_cli_volume(cli_volume.id)
+        # Objects are referenced by name: through a storage partition management IP,
+        # objects in a partition must be specified by name (CMMVC7415E)
+        logger.debug("getting full view of volume '{}' (id '{}') by name".format(cli_volume.name, cli_volume.id))
+        cli_volume = self._get_cli_volume(cli_volume.name)
         volume_group_id = self._getattr_as_str(cli_volume, 'volume_group_id', '')
         if not volume_group_id:
             return False
-        replication_policy = self._get_replication_policy(volume_group_id)
+        volume_group_name = self._getattr_as_str(cli_volume, 'volume_group_name', '') or volume_group_id
+        logger.debug("volume '{}' is in volume group '{}' (id '{}'), getting its replication policy by name".format(
+            cli_volume.name, volume_group_name, volume_group_id))
+        replication_policy = self._get_replication_policy(volume_group_name)
         if not replication_policy:
             logger.info("volume '{}' is in volume group '{}' without a replication policy".format(
-                cli_volume.name, volume_group_id))
+                cli_volume.name, volume_group_name))
             return False
         logger.info("volume '{}' is in volume group '{}' with replication policy '{}'".format(
-            cli_volume.name, volume_group_id, replication_policy))
+            cli_volume.name, volume_group_name, replication_policy))
         return True
 
     def _is_remote_volume_uid_supported(self, raw_cli_volume):
