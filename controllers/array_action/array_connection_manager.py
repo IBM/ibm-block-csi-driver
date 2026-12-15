@@ -128,7 +128,8 @@ class ArrayConnectionManager:
                                    (SVCArrayMediator.array_type, SVCArrayMediator.port),
                                    ]:
 
-            logger.info("Testing storage array type '{}' on port {} for endpoints: {}".format(storage_type, port, self.endpoints))
+            logger.info("Testing storage array type '{}' on port {} for endpoints: {}".format(
+                storage_type, port, self.endpoints))
             for endpoint in self.endpoints:
                 if _socket_connect_test(endpoint, port) == 0:
                     logger.debug("storage array type is : {0}".format(storage_type))
