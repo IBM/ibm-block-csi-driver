@@ -3323,7 +3323,7 @@ class TestArrayMediatorSVC(unittest.TestCase):
 
         self.assertTrue(self.svc.is_volume_in_replicated_volume_group(common_settings.VOLUME_UID))
         self.svc.client.svcinfo.lsvolumegroupreplication.assert_called_once_with(
-            object_id=svc_settings.DUMMY_VOLUME_GROUP_ID)
+            object_id=common_settings.VOLUME_GROUP_NAME)
 
     def test_is_volume_in_replicated_volume_group_false_when_no_replication_policy(self):
         self._prepare_mocks_for_is_volume_in_replicated_volume_group(replication_policy_name='')
