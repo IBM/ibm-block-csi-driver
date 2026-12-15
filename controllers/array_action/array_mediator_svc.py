@@ -10,6 +10,7 @@ import os
 from packaging.version import Version
 from pysvc import errors as svc_errors
 from pysvc.unified.client import connect
+from pysvc.unified.clispec import escape_shell_arg
 from pysvc.unified.response import CLIFailureError, SVCResponse
 from retry import retry
 
@@ -91,7 +92,7 @@ HOST_PROTOCOL = 'protocol'
 HOST_WWPN = 'WWPN'
 HOST_ISCSI_NAME = 'iscsi_name'
 HOST_PORTSET_ID = 'portset_id'
-LIST_HOSTS_CMD_FORMAT = 'lshost {HOST_ID};echo;'
+LIST_HOSTS_CMD_FORMAT = 'lshost {HOST_NAME};echo;'
 HOSTS_LIST_ERR_MSG_MAX_LENGTH = 300
 
 LUN_INTERVAL = 128
@@ -1432,20 +1433,32 @@ class SVCArrayMediator(ArrayMediatorAbstract, VolumeGroupInterface):
         except (svc_errors.CommandExecutionError, CLIFailureError) as ex:
             logger.debug("Error running lshost")
             raise ex
+        hosts_list = list(hosts_list)
         if not hosts_list:
             return []
 
         # get all hosts details by sending a single batch of commands, in which each command is per host
         detailed_hosts_list_cmd = self._get_detailed_hosts_list_cmd(hosts_list)
-        logger.debug("Sending getting detailed hosts list commands batch")
+        logger.debug("Sending detailed hosts list commands batch by host name for {} hosts ({} bytes)".format(
+            len(hosts_list), len(detailed_hosts_list_cmd)))
         raw_response = self.client.send_raw_command(detailed_hosts_list_cmd)
-        response = SVCResponse(raw_response, {'delim': ' '})
-        return response.as_list
+        # send_raw_command does not raise on CLI errors, a failed lshost in the batch is reported only in stderr
+        stderr = raw_response[1]
+        if isinstance(stderr, bytes):
+            stderr = stderr.decode(errors='replace')
+        if stderr and stderr.strip():
+            logger.warning("Errors in detailed hosts list commands batch: {}".format(
+                stderr.strip()[:HOSTS_LIST_ERR_MSG_MAX_LENGTH]))
+        detailed_hosts_list = SVCResponse(raw_response, {'delim': ' '}).as_list
+        logger.debug("Got details of {} hosts out of {} hosts in detailed hosts list".format(
+            len(detailed_hosts_list), len(hosts_list)))
+        return detailed_hosts_list
 
     def _get_detailed_hosts_list_cmd(self, host_list):
         writer = StringIO()
         for host in host_list:
-            writer.write(LIST_HOSTS_CMD_FORMAT.format(HOST_ID=host.id))
+            # by name: through a storage partition management IP, objects in a partition must be specified by name
+            writer.write(LIST_HOSTS_CMD_FORMAT.format(HOST_NAME=escape_shell_arg(host.name)))
         return writer.getvalue()
 
     def _get_cli_host(self, id_or_name):
