@@ -389,7 +389,8 @@ class TestUtils(unittest.TestCase):
                                         raised_error=raised_error)
 
     def test_get_volume_id_info_too_many_semicolons_fail(self):
-        self._test_get_volume_id_info_validation_exception("xiv:0;volume;id", str_in_msg="Wrong volume id format",
+        self._test_get_volume_id_info_validation_exception("xiv:0;volume;id;extra;more",
+                                                           str_in_msg="Wrong volume id format",
                                                            raised_error=ObjectIdError)
 
     def test_get_volume_id_info_no_id_fail(self):

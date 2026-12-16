@@ -635,8 +635,12 @@ class TestArrayMediatorSVC(unittest.TestCase):
     def _test_create_volume_mkvolumegroup_success(self, source_type):
         self._prepare_mocks_for_create_volume_mkvolumegroup()
         if source_type == common_settings.VOLUME_OBJECT_TYPE:
-            self._prepare_mocks_for_create_snapshot_addsnapshot(snapshot_id=common_settings.INTERNAL_SNAPSHOT_ID)
-        self._test_create_volume_success(source_id=common_settings.INTERNAL_SNAPSHOT_ID, source_type=source_type,
+            self._prepare_mocks_for_create_snapshot_addsnapshot(snapshot_id=common_settings.INTERNAL_SNAPSHOT_ID,
+                                                                snapshot_name=common_settings.VOLUME_NAME)
+            source_id = common_settings.INTERNAL_VOLUME_ID
+        else:
+            source_id = common_settings.INTERNAL_SNAPSHOT_ID
+        self._test_create_volume_success(source_id=source_id, source_type=source_type,
                                          is_virt_snap_func=True)
 
         self.svc.client.svctask.mkvolumegroup.assert_called_with(type=svc_settings.MKVOLUMEGROUP_CLONE_TYPE,
@@ -909,9 +913,10 @@ class TestArrayMediatorSVC(unittest.TestCase):
 
     @staticmethod
     def _get_cli_snapshot(snapshot_id=common_settings.INTERNAL_SNAPSHOT_ID,
-                          snapshot_time=svc_settings.DUMMY_SNAPSHOT_TIME):
+                          snapshot_time=svc_settings.DUMMY_SNAPSHOT_TIME,
+                          snapshot_name=common_settings.SNAPSHOT_NAME):
         return Munch({svc_settings.SNAPSHOT_ID_ATTR_KEY: snapshot_id,
-                      svc_settings.SNAPSHOT_NAME_ATTR_KEY: common_settings.SNAPSHOT_NAME,
+                      svc_settings.SNAPSHOT_NAME_ATTR_KEY: snapshot_name,
                       svc_settings.SNAPSHOT_VOLUME_ID_ATTR_KEY: common_settings.INTERNAL_VOLUME_ID,
                       svc_settings.SNAPSHOT_VOLUME_NAME_ATTR_KEY: common_settings.VOLUME_NAME,
                       svc_settings.SNAPSHOT_TIME_ATTR_KEY: snapshot_time,
@@ -1366,15 +1371,17 @@ class TestArrayMediatorSVC(unittest.TestCase):
         self.assertEqual(ARRAY_TYPE_SVC, snapshot.array_type)
         self.assertEqual(common_settings.SNAPSHOT_VOLUME_UID, snapshot.id)
 
-    def _prepare_mocks_for_lsvolumesnapshot(self, snapshot_id=common_settings.INTERNAL_VOLUME_ID):
+    def _prepare_mocks_for_lsvolumesnapshot(self, snapshot_id=common_settings.INTERNAL_VOLUME_ID,
+                                            snapshot_name=common_settings.SNAPSHOT_NAME):
         self.svc.client.svcinfo.lsvolumesnapshot = Mock()
         self.svc.client.svcinfo.lsvolumesnapshot.return_value = self._mock_cli_object(
-            self._get_cli_snapshot(snapshot_id))
+            self._get_cli_snapshot(snapshot_id, snapshot_name=snapshot_name))
 
     def _prepare_mocks_for_create_snapshot_addsnapshot(self, snapshot_id=common_settings.INTERNAL_VOLUME_ID,
                                                        is_ear_supported=False,
                                                        replication_mode=None,
-                                                       fc_map_count=EAR_VOLUME_FC_MAP_COUNT):
+                                                       fc_map_count=EAR_VOLUME_FC_MAP_COUNT,
+                                                       snapshot_name=common_settings.SNAPSHOT_NAME):
         self.svc.client.svctask.addsnapshot = Mock()
         if is_ear_supported:
             self.svc.client.svctask.chvolumereplicationinternals = Mock()
@@ -1385,7 +1392,7 @@ class TestArrayMediatorSVC(unittest.TestCase):
         self.svc.client.svcinfo.lsvdisk.side_effect = self._mock_cli_objects(volumes_to_return)
         self.svc.client.svctask.addsnapshot.return_value = Mock(
             response=(b"Snapshot, id [0], successfully created or triggered\n", b""))
-        self._prepare_mocks_for_lsvolumesnapshot(snapshot_id)
+        self._prepare_mocks_for_lsvolumesnapshot(snapshot_id, snapshot_name)
 
     def _test_create_snapshot_addsnapshot_success(self, pool=common_settings.DUMMY_POOL1,
                                                   is_ear_supported=False):
@@ -1552,6 +1559,7 @@ class TestArrayMediatorSVC(unittest.TestCase):
     def test_delete_snapshot_virtual_snapshot_mismatched_name_raises_not_found(self):
         self._prepare_mocks_for_delete_snapshot_addsnapshot()
         self._prepare_mocks_for_lsvolumesnapshot()
+        self.svc.client.svcinfo.lsvdisk.return_value = Mock(as_single_element=None)
         with self.assertRaises(array_errors.ObjectNotFoundError):
             self.svc.delete_snapshot("different_snapshot_name", common_settings.INTERNAL_SNAPSHOT_ID)
 

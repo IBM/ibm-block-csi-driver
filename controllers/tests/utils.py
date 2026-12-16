@@ -63,6 +63,7 @@ def get_mock_mediator_response_snapshot(capacity=10, name=SNAPSHOT_NAME, snapsho
     snapshot.array_address = "arr1"
     snapshot.array_type = array_type
     snapshot.is_ready = True
+    snapshot.snapshot_time = ""
 
     return snapshot
 
