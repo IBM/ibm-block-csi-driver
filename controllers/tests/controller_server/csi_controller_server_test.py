@@ -191,7 +191,7 @@ class TestCreateSnapshot(BaseControllerSetUp, CommonControllerTest):
         self.mediator.create_snapshot.assert_called_once_with(SNAPSHOT_VOLUME_UID, SNAPSHOT_NAME,
                                                               expected_space_efficiency, expected_pool, False, None)
         system_id_part = ':{}'.format(system_id) if system_id else ''
-        snapshot_id = 'xiv{}:0;{}'.format(system_id_part, SNAPSHOT_VOLUME_UID)
+        snapshot_id = 'xiv{}:0;{};{};'.format(system_id_part, SNAPSHOT_VOLUME_UID, self.request.source_volume_id)
         self.assertEqual(snapshot_id, response_snapshot.snapshot.snapshot_id)
 
     def test_create_snapshot_succeeds(self, ):

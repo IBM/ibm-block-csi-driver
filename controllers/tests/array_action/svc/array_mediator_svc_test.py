@@ -908,11 +908,12 @@ class TestArrayMediatorSVC(unittest.TestCase):
         return cli_volume
 
     @staticmethod
-    def _get_cli_snapshot(snapshot_id=common_settings.INTERNAL_SNAPSHOT_ID):
+    def _get_cli_snapshot(snapshot_id=common_settings.INTERNAL_SNAPSHOT_ID, snapshot_time=svc_settings.DUMMY_SNAPSHOT_TIME):
         return Munch({svc_settings.SNAPSHOT_ID_ATTR_KEY: snapshot_id,
                       svc_settings.SNAPSHOT_NAME_ATTR_KEY: common_settings.SNAPSHOT_NAME,
                       svc_settings.SNAPSHOT_VOLUME_ID_ATTR_KEY: common_settings.INTERNAL_VOLUME_ID,
                       svc_settings.SNAPSHOT_VOLUME_NAME_ATTR_KEY: common_settings.VOLUME_NAME,
+                      svc_settings.SNAPSHOT_TIME_ATTR_KEY: snapshot_time,
                       svc_settings.VOLUME_VG_NAME_ATTR_KEY: None
                       })
 
@@ -1091,6 +1092,40 @@ class TestArrayMediatorSVC(unittest.TestCase):
         self.assertEqual(common_settings.SNAPSHOT_NAME, snapshot.name)
         self.svc.client.svcinfo.lsvdisk.assert_called_once_with(bytes=True, object_id=common_settings.VOLUME_NAME)
         self.svc.client.svcinfo.lsvolumesnapshot.assert_called_once_with(object_id=common_settings.SNAPSHOT_NAME)
+
+    def test_get_cli_snapshot_by_id_with_matching_name_success(self):
+        self._prepare_mocks_for_lsvolumesnapshot()
+        cli_snapshot = self.svc._get_cli_snapshot_by_id(common_settings.INTERNAL_SNAPSHOT_ID,
+                                                        snapshot_name=common_settings.SNAPSHOT_NAME,
+                                                        volume_id=common_settings.INTERNAL_VOLUME_ID,
+                                                        volume_name=common_settings.VOLUME_NAME,
+                                                        snapshot_time=svc_settings.DUMMY_SNAPSHOT_TIME)
+        self.assertIsNotNone(cli_snapshot)
+        self.assertEqual(common_settings.SNAPSHOT_NAME, cli_snapshot.snapshot_name)
+
+    def test_get_cli_snapshot_by_id_with_mismatched_name_returns_none(self):
+        self._prepare_mocks_for_lsvolumesnapshot()
+        cli_snapshot = self.svc._get_cli_snapshot_by_id(common_settings.INTERNAL_SNAPSHOT_ID,
+                                                        snapshot_name="different_name")
+        self.assertIsNone(cli_snapshot)
+
+    def test_get_cli_snapshot_by_id_with_mismatched_volume_id_returns_none(self):
+        self._prepare_mocks_for_lsvolumesnapshot()
+        cli_snapshot = self.svc._get_cli_snapshot_by_id(common_settings.INTERNAL_SNAPSHOT_ID,
+                                                        volume_id="different_vol_id")
+        self.assertIsNone(cli_snapshot)
+
+    def test_get_cli_snapshot_by_id_with_mismatched_volume_name_returns_none(self):
+        self._prepare_mocks_for_lsvolumesnapshot()
+        cli_snapshot = self.svc._get_cli_snapshot_by_id(common_settings.INTERNAL_SNAPSHOT_ID,
+                                                        volume_name="different_vol_name")
+        self.assertIsNone(cli_snapshot)
+
+    def test_get_cli_snapshot_by_id_with_mismatched_snapshot_time_returns_none(self):
+        self._prepare_mocks_for_lsvolumesnapshot()
+        cli_snapshot = self.svc._get_cli_snapshot_by_id(common_settings.INTERNAL_SNAPSHOT_ID,
+                                                        snapshot_time="999999999999")
+        self.assertIsNone(cli_snapshot)
 
     def test_get_object_by_id_volume_success(self):
         target_cli_volume = self._get_mapped_target_cli_volume()
@@ -1365,7 +1400,7 @@ class TestArrayMediatorSVC(unittest.TestCase):
                                                                     pool=pool)
         self.svc.client.svcinfo.lsvolumesnapshot.assert_called_once_with(object_id=0)
         self.assertEqual(ARRAY_TYPE_SVC, snapshot.array_type)
-        self.assertEqual("", snapshot.id)
+        self.assertEqual(common_settings.SNAPSHOT_NAME, snapshot.id)
         self.assertEqual(common_settings.INTERNAL_VOLUME_ID, snapshot.internal_id)
 
     def test_create_snapshot_addsnapshot_success(self):
@@ -1506,6 +1541,18 @@ class TestArrayMediatorSVC(unittest.TestCase):
         self._prepare_mocks_for_delete_snapshot_addsnapshot()
         self.svc.delete_snapshot("", common_settings.INTERNAL_SNAPSHOT_ID)
         self.svc.client.svctask.rmsnapshot.assert_called_once_with(snapshotid=common_settings.INTERNAL_SNAPSHOT_ID)
+
+    def test_delete_snapshot_virtual_snapshot_with_name_verification_success(self):
+        self._prepare_mocks_for_delete_snapshot_addsnapshot()
+        self._prepare_mocks_for_lsvolumesnapshot()
+        self.svc.delete_snapshot(common_settings.SNAPSHOT_NAME, common_settings.INTERNAL_SNAPSHOT_ID)
+        self.svc.client.svctask.rmsnapshot.assert_called_once_with(snapshotid=common_settings.INTERNAL_SNAPSHOT_ID)
+
+    def test_delete_snapshot_virtual_snapshot_mismatched_name_raises_not_found(self):
+        self._prepare_mocks_for_delete_snapshot_addsnapshot()
+        self._prepare_mocks_for_lsvolumesnapshot()
+        with self.assertRaises(array_errors.ObjectNotFoundError):
+            self.svc.delete_snapshot("different_snapshot_name", common_settings.INTERNAL_SNAPSHOT_ID)
 
     def test_validate_supported_space_efficiency_raise_error(self):
         space_efficiency = svc_settings.DUMMY_SPACE_EFFICIENCY
