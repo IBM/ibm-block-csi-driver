@@ -518,6 +518,51 @@ class TestUtils(unittest.TestCase):
                                                         parameter_field=controller_config.PARAMETERS_VOLUME_NAME_PREFIX,
                                                         parameter_value="prefix")
 
+    def test_get_snapshot_id_with_id_and_time(self):
+        snapshot = Mock()
+        snapshot.id = "snap_uid_123"
+        snapshot.internal_id = "0"
+        snapshot.name = "snap_name"
+        snapshot.source_id = "src_vol_wwn"
+        snapshot.snapshot_time = "241216084500"
+        snapshot.array_type = "SVC"
+        snap_id = utils.get_snapshot_id(snapshot, "sys1", "src_vol_id")
+        self.assertEqual("SVC:sys1:0;snap_uid_123;src_vol_id;241216084500", snap_id)
+
+    def test_get_snapshot_id_without_id_uses_name(self):
+        snapshot = Mock()
+        snapshot.id = ""
+        snapshot.internal_id = "1"
+        snapshot.name = "snap_name"
+        snapshot.source_id = "src_vol_wwn"
+        snapshot.snapshot_time = "241216084500"
+        snapshot.array_type = "SVC"
+        snap_id = utils.get_snapshot_id(snapshot, "sys1")
+        self.assertEqual("SVC:sys1:1;snap_name;src_vol_wwn;241216084500", snap_id)
+
+    def test_generate_csi_create_snapshot_response(self):
+        snapshot = Mock()
+        snapshot.id = "snap_name"
+        snapshot.internal_id = "1"
+        snapshot.name = "snap_name"
+        snapshot.source_id = "src_vol_wwn"
+        snapshot.snapshot_time = "241216084500"
+        snapshot.array_type = "SVC"
+        snapshot.capacity_bytes = 1024
+        snapshot.is_ready = True
+        response = utils.generate_csi_create_snapshot_response(snapshot, "sys1", "src_vol_id")
+        self.assertEqual("SVC:sys1:1;snap_name;src_vol_id;241216084500", response.snapshot.snapshot_id)
+        self.assertEqual(1024, response.snapshot.size_bytes)
+        self.assertEqual("src_vol_id", response.snapshot.source_volume_id)
+        self.assertTrue(response.snapshot.ready_to_use)
+
+    def test_get_object_id_info_four_parts_snapshot_id(self):
+        obj_id_info = utils.get_object_id_info("SVC:sys1:0;snap_name;src_vol_id;241216084500", controller_config.SNAPSHOT_TYPE_NAME)
+        self.assertEqual("SVC", obj_id_info.array_type)
+        self.assertEqual("sys1", obj_id_info.system_id)
+        self.assertEqual("0", obj_id_info.ids.internal_id)
+        self.assertEqual("snap_name", obj_id_info.ids.uid)
+
     def test_validate_parameters_match_volume_prefix_success(self):
         self._test_validate_parameters_match_volume(volume_field="name", volume_value="prefix_vol",
                                                     parameter_field=controller_config.PARAMETERS_VOLUME_NAME_PREFIX,

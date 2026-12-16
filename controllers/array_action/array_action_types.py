@@ -48,6 +48,7 @@ class Snapshot(Volume):
     pool: str = None
     is_ready: bool = False
     partition_name: str = None
+    snapshot_time: str = ""
 
 
 @dataclass

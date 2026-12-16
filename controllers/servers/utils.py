@@ -495,12 +495,24 @@ def get_volume_id(new_volume, system_id):
     return _get_object_id(new_volume, new_volume.id, system_id)
 
 
-def get_snapshot_id(new_snapshot, system_id):
-    return _get_object_id(new_snapshot, new_snapshot.id, system_id)
+def get_snapshot_id(new_snapshot, system_id, source_volume_id=None):
+    strong_id = new_snapshot.id if new_snapshot.id else new_snapshot.name
+    source_id = source_volume_id if source_volume_id else (new_snapshot.source_id if new_snapshot.source_id else new_snapshot.name)
+    snapshot_time = getattr(new_snapshot, 'snapshot_time', '') or ''
+    return _get_snapshot_object_id(new_snapshot, strong_id, source_id, snapshot_time, system_id)
 
 
 def get_volume_group_id(new_volume_group, system_id):
     return _get_object_id(new_volume_group, new_volume_group.name, system_id)
+
+
+def _get_snapshot_object_id(obj, obj_strong_id, source_id, snapshot_time, system_id):
+    object_ids_delimiter = servers_settings.PARAMETERS_OBJECT_IDS_DELIMITER
+    object_ids_value = object_ids_delimiter.join((obj.internal_id, obj_strong_id, source_id, snapshot_time))
+    object_id_info_delimiter = servers_settings.PARAMETERS_OBJECT_ID_INFO_DELIMITER
+    if system_id:
+        return object_id_info_delimiter.join((obj.array_type, system_id, object_ids_value))
+    return object_id_info_delimiter.join((obj.array_type, object_ids_value))
 
 
 def _get_object_id(obj, obj_strong_id, system_id):
@@ -807,7 +819,7 @@ def generate_csi_create_snapshot_response(new_snapshot, system_id, source_volume
 
     response = csi_pb2.CreateSnapshotResponse(snapshot=csi_pb2.Snapshot(
         size_bytes=new_snapshot.capacity_bytes,
-        snapshot_id=get_snapshot_id(new_snapshot, system_id),
+        snapshot_id=get_snapshot_id(new_snapshot, system_id, source_volume_id),
         source_volume_id=source_volume_id,
         creation_time=get_current_timestamp(),
         ready_to_use=new_snapshot.is_ready))
@@ -937,6 +949,10 @@ def get_object_id_info(full_object_id, object_type):
         strong_id = splitted_id[0]
     elif len(splitted_id) == 2:
         internal_id, strong_id = splitted_id
+    elif len(splitted_id) == 3:
+        internal_id, strong_id, _ = splitted_id
+    elif len(splitted_id) == 4:
+        internal_id, strong_id, _, _ = splitted_id
     else:
         raise ObjectIdError(object_type, full_object_id)
     logger.debug("{0} id : {1}, array type :{2}".format(object_type, object_id, array_type))
