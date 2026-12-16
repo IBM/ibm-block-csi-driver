@@ -447,7 +447,8 @@ class SVCArrayMediator(ArrayMediatorAbstract, VolumeGroupInterface):
                                                 partition_name)
 
     def _generate_snapshot_response_from_cli_snapshot(self, cli_snapshot, source_cli_volume):
-        snapshot_uid = getattr(cli_snapshot, 'uuid', None) or getattr(cli_snapshot, 'snapshot_name', None) or getattr(cli_snapshot, 'name', '')
+        snapshot_uid = getattr(cli_snapshot, 'uuid', None) or getattr(cli_snapshot, 'snapshot_name', None) or \
+            getattr(cli_snapshot, 'name', '')
         snapshot_time = getattr(cli_snapshot, 'snapshot_time', '') or getattr(cli_snapshot, 'time', '') or ''
         return self._generate_snapshot_response(source_cli_volume.capacity, cli_snapshot.snapshot_name,
                                                 source_cli_volume.vdisk_UID, cli_snapshot.snapshot_id, snapshot_uid,
@@ -2633,29 +2634,34 @@ class SVCArrayMediator(ArrayMediatorAbstract, VolumeGroupInterface):
                 raise ex
         return None
 
-    def _get_cli_snapshot_by_id(self, snapshot_id, snapshot_name=None, volume_name=None, volume_id=None, snapshot_time=None):
+    def _get_cli_snapshot_by_id(self, snapshot_id, snapshot_name=None, volume_name=None, volume_id=None,
+                                snapshot_time=None):
         cli_snapshot = self._lsvolumesnapshot(object_id=snapshot_id)
         if not cli_snapshot:
             return None
         if snapshot_name:
             actual_name = getattr(cli_snapshot, 'snapshot_name', None) or getattr(cli_snapshot, 'name', None)
             if actual_name and actual_name != snapshot_name:
-                logger.warning("Snapshot id {} has name {}, expected {}".format(snapshot_id, actual_name, snapshot_name))
+                logger.warning("Snapshot id {} has name {}, expected {}".format(
+                    snapshot_id, actual_name, snapshot_name))
                 return None
         if volume_name:
             actual_vol_name = getattr(cli_snapshot, 'volume_name', None)
             if actual_vol_name and actual_vol_name != volume_name:
-                logger.warning("Snapshot id {} has volume_name {}, expected {}".format(snapshot_id, actual_vol_name, volume_name))
+                logger.warning("Snapshot id {} has volume_name {}, expected {}".format(
+                    snapshot_id, actual_vol_name, volume_name))
                 return None
         if volume_id:
             actual_vol_id = getattr(cli_snapshot, 'volume_id', None)
             if actual_vol_id and str(actual_vol_id) != str(volume_id):
-                logger.warning("Snapshot id {} has volume_id {}, expected {}".format(snapshot_id, actual_vol_id, volume_id))
+                logger.warning("Snapshot id {} has volume_id {}, expected {}".format(
+                    snapshot_id, actual_vol_id, volume_id))
                 return None
         if snapshot_time:
             actual_time = getattr(cli_snapshot, 'snapshot_time', None) or getattr(cli_snapshot, 'time', None)
             if actual_time and actual_time != snapshot_time:
-                logger.warning("Snapshot id {} has snapshot_time {}, expected {}".format(snapshot_id, actual_time, snapshot_time))
+                logger.warning("Snapshot id {} has snapshot_time {}, expected {}".format(
+                    snapshot_id, actual_time, snapshot_time))
                 return None
         return cli_snapshot
 

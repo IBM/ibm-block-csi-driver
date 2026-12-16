@@ -91,7 +91,7 @@ class TestArrayMediatorSVC(unittest.TestCase):
         self.assertEqual(['nn-123456:pn-abcdef'], ports)
         self.svc.client.svcinfo.lstargetportfc.assert_called_once_with(
             filtervalue='protocol=nvme:host_io_permitted=yes')
-    
+
     @patch("controllers.array_action.array_mediator_svc.connect")
     def test_init_unsupported_system_version(self, connect_mock):
         code_level_below_min_supported = "7.7.77.77 (build 777.77.7777777777777)"
@@ -908,7 +908,8 @@ class TestArrayMediatorSVC(unittest.TestCase):
         return cli_volume
 
     @staticmethod
-    def _get_cli_snapshot(snapshot_id=common_settings.INTERNAL_SNAPSHOT_ID, snapshot_time=svc_settings.DUMMY_SNAPSHOT_TIME):
+    def _get_cli_snapshot(snapshot_id=common_settings.INTERNAL_SNAPSHOT_ID,
+                          snapshot_time=svc_settings.DUMMY_SNAPSHOT_TIME):
         return Munch({svc_settings.SNAPSHOT_ID_ATTR_KEY: snapshot_id,
                       svc_settings.SNAPSHOT_NAME_ATTR_KEY: common_settings.SNAPSHOT_NAME,
                       svc_settings.SNAPSHOT_VOLUME_ID_ATTR_KEY: common_settings.INTERNAL_VOLUME_ID,
@@ -2260,7 +2261,6 @@ class TestArrayMediatorSVC(unittest.TestCase):
         with self.assertRaises(svc_errors.CommandExecutionError):
             self.svc.get_array_fc_wwns(common_settings.HOST_NAME)
 
-
     def _mock_portset(self, portset_id, portset_name):
         return Munch({svc_settings.LSPORTSET_ID_ATTR_KEY: portset_id,
                       svc_settings.LSPORTSET_NAME_ATTR_KEY: portset_name,
@@ -2327,7 +2327,6 @@ class TestArrayMediatorSVC(unittest.TestCase):
 
         with self.assertRaises(svc_errors.CommandExecutionError):
             self.svc.get_nvme_tcp_target_ips()
-
 
     def _mock_lsfabric_port(self, remote_wwpn, remote_nportid, port_id, node_name, local_wwpn, local_port,
                             local_nportid, state):

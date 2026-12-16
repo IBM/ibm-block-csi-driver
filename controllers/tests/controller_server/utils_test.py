@@ -557,7 +557,8 @@ class TestUtils(unittest.TestCase):
         self.assertTrue(response.snapshot.ready_to_use)
 
     def test_get_object_id_info_four_parts_snapshot_id(self):
-        obj_id_info = utils.get_object_id_info("SVC:sys1:0;snap_name;src_vol_id;241216084500", controller_config.SNAPSHOT_TYPE_NAME)
+        obj_id_info = utils.get_object_id_info("SVC:sys1:0;snap_name;src_vol_id;241216084500",
+                                               controller_config.SNAPSHOT_TYPE_NAME)
         self.assertEqual("SVC", obj_id_info.array_type)
         self.assertEqual("sys1", obj_id_info.system_id)
         self.assertEqual("0", obj_id_info.ids.internal_id)

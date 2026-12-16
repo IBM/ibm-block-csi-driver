@@ -15,8 +15,8 @@ import controllers.servers.settings as servers_settings
 from controllers.array_action.array_action_types import ReplicationRequest
 from controllers.array_action.utils import is_connectivity_type_nvme
 from controllers.array_action.settings import NVME_OVER_FC_CONNECTIVITY_TYPE, FC_CONNECTIVITY_TYPE, \
-    ISCSI_CONNECTIVITY_TYPE, NVME_OVER_TCP_CONNECTIVITY_TYPE, REPLICATION_COPY_TYPE_SYNC, REPLICATION_COPY_TYPE_ASYNC, REPLICATION_TYPE_MIRROR, \
-    REPLICATION_TYPE_EAR, REPLICATION_DEFAULT_COPY_TYPE
+    ISCSI_CONNECTIVITY_TYPE, NVME_OVER_TCP_CONNECTIVITY_TYPE, REPLICATION_COPY_TYPE_SYNC, \
+    REPLICATION_COPY_TYPE_ASYNC, REPLICATION_TYPE_MIRROR, REPLICATION_TYPE_EAR, REPLICATION_DEFAULT_COPY_TYPE
 from controllers.common import settings
 from controllers.common.config import config as common_config
 from controllers.common.csi_logger import get_stdout_logger
@@ -497,7 +497,8 @@ def get_volume_id(new_volume, system_id):
 
 def get_snapshot_id(new_snapshot, system_id, source_volume_id=None):
     strong_id = new_snapshot.id if new_snapshot.id else new_snapshot.name
-    source_id = source_volume_id if source_volume_id else (new_snapshot.source_id if new_snapshot.source_id else new_snapshot.name)
+    source_id = source_volume_id if source_volume_id else (
+        new_snapshot.source_id if new_snapshot.source_id else new_snapshot.name)
     snapshot_time = getattr(new_snapshot, 'snapshot_time', '') or ''
     return _get_snapshot_object_id(new_snapshot, strong_id, source_id, snapshot_time, system_id)
 
@@ -961,7 +962,7 @@ def get_object_id_info(full_object_id, object_type):
     return ObjectIdInfo(array_type=array_type, system_id=system_id, internal_id=internal_id, uid=strong_id)
 
 
-# Note: A host can have either nvme-fc or nvme-tcp connectivity, 
+# Note: A host can have either nvme-fc or nvme-tcp connectivity,
 # so their relative ordering does not matter.
 CONNECTIVITY_TYPE_PRIORITY = [
     NVME_OVER_FC_CONNECTIVITY_TYPE,
