@@ -1442,17 +1442,22 @@ class SVCArrayMediator(ArrayMediatorAbstract, VolumeGroupInterface):
         logger.debug("Sending detailed hosts list commands batch by host name for {} hosts ({} bytes)".format(
             len(hosts_list), len(detailed_hosts_list_cmd)))
         raw_response = self.client.send_raw_command(detailed_hosts_list_cmd)
-        # send_raw_command does not raise on CLI errors, a failed lshost in the batch is reported only in stderr
-        stderr = raw_response[1]
-        if isinstance(stderr, bytes):
-            stderr = stderr.decode(errors='replace')
-        if stderr and stderr.strip():
-            logger.warning("Errors in detailed hosts list commands batch: {}".format(
-                stderr.strip()[:HOSTS_LIST_ERR_MSG_MAX_LENGTH]))
+        self._raise_on_detailed_hosts_list_errors(raw_response)
         detailed_hosts_list = SVCResponse(raw_response, {'delim': ' '}).as_list
         logger.debug("Got details of {} hosts out of {} hosts in detailed hosts list".format(
             len(detailed_hosts_list), len(hosts_list)))
         return detailed_hosts_list
+
+    @staticmethod
+    def _raise_on_detailed_hosts_list_errors(raw_response):
+        # send_raw_command does not raise on CLI errors, a failed lshost in the batch is reported only in stderr
+        _, stderr = raw_response
+        if isinstance(stderr, bytes):
+            stderr = stderr.decode(errors='replace')
+        stderr = (stderr or '').strip()
+        if stderr:
+            raise CLIFailureError("Failed to get detailed hosts list: {}".format(
+                stderr[:HOSTS_LIST_ERR_MSG_MAX_LENGTH]))
 
     def _get_detailed_hosts_list_cmd(self, host_list):
         writer = StringIO()
