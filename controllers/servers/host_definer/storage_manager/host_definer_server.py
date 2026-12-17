@@ -48,14 +48,7 @@ class HostDefinerServicer:
                     if not array_connection_info.partition_name:
                         self._update_host_io_group(request, found_host_name, array_mediator)
                     host_name = found_host_name
-                    logger.info("[HD-DEBUG] define_host: node={} matched EXISTING host={} on {} "
-                                "(requested connectivity_type={})".format(
-                                    node_name, found_host_name, array_addresses, connectivity_type_from_user))
                 except HostNotFoundError:
-                    logger.info("[HD-DEBUG] define_host: node={} has NO matching host on {} -> creating "
-                                "host={} (connectivity_type={}, io_group={}, port_set={})".format(
-                                    node_name, array_addresses, host_name, connectivity_type_from_user,
-                                    request.io_group, array_connection_info.port_set))
                     logger.debug(messages.NODE_WAS_NOT_FOUND_CREATE_NEW_HOST_DEFINITION.format(node_name, initiators))
                     try:
                         self._create_host(host_name, array_mediator, request)
@@ -88,8 +81,6 @@ class HostDefinerServicer:
 
                 try:
                     found_host_name = self._get_host_name(initiators, array_mediator)
-                    logger.info("[HD-DEBUG] undefine_host: node={} deleting host={} on {}".format(
-                        node_name, found_host_name, array_addresses))
                     array_mediator.delete_host(found_host_name)
                 except HostNotFoundError:
                     logger.debug(messages.NODE_WAS_NOT_FOUND.format(node_name))

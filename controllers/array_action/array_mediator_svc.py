@@ -3089,14 +3089,8 @@ class SVCArrayMediator(ArrayMediatorAbstract, VolumeGroupInterface):
             self._change_volume_group(partition_name, cli_volume.id, None)
 
     def register_plugin(self, unique_key,  metadata):
-        call_home_enabled = is_call_home_enabled()
-        registerplugin_supported = self._is_registerplugin_supported()
-        needs_registration = self._is_plugin_needs_to_be_registered(unique_key)
-        logger.info("[PLUGIN-DEBUG] endpoint={} unique_key={} call_home_enabled={} "
-                    "registerplugin_supported={} needs_registration={} cached_registration_time={}".format(
-                        self.endpoint, unique_key, call_home_enabled, registerplugin_supported,
-                        needs_registration, SVC_REGISTRATION_CACHE.get(self.endpoint, {}).get(unique_key)))
-        if call_home_enabled and registerplugin_supported and needs_registration:
+        if is_call_home_enabled() and self._is_registerplugin_supported() \
+           and self._is_plugin_needs_to_be_registered(unique_key):
             self._register_plugin(unique_key, metadata)
 
     def _is_registerplugin_supported(self):
@@ -3130,8 +3124,6 @@ class SVCArrayMediator(ArrayMediatorAbstract, VolumeGroupInterface):
         cli_kwargs = build_register_plugin_kwargs(unique_key, metadata, version)
         try:
             self.client.svctask.registerplugin(name='{}'.format(plugin_name), **cli_kwargs)
-            logger.info("[PLUGIN-DEBUG] registerplugin succeeded: plugin={} unique_key={}".format(
-                plugin_name, unique_key))
         except Exception as ex:
             logger.debug("Error running registerplugin -name {} {}".format(plugin_name,
                                                                            self._format_cli_args(cli_kwargs)))
