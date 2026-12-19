@@ -700,7 +700,7 @@ class DS8KArrayMediator(ArrayMediatorAbstract):
     def delete_replication(self, replication, is_ramen_ear=False):
         raise NotImplementedError
 
-    def promote_replication_volume(self, replication, is_ramen_ear=False):
+    def promote_replication_volume(self, replication, is_ramen_ear=False, force=False):
         raise NotImplementedError
 
     def demote_replication_volume(self, replication, is_ramen_ear=False):

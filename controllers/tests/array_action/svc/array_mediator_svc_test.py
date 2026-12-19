@@ -372,6 +372,31 @@ class TestArrayMediatorSVC(unittest.TestCase):
         self.svc.client.svctask.chvolumegroupreplication.assert_called_once_with(object_id=OBJECT_INTERNAL_ID,
                                                                                  mode='production')
 
+    @patch("controllers.array_action.array_mediator_svc.is_warning_message")
+    def test_promote_ramen_ear_replication_to_production_dr_storage_unreachable_accepted(self, mock_warning):
+        mock_warning.return_value = False
+        for error_message_id in ('CMMVC9901E', 'CMMVC9949E'):
+            with self.subTest(error_message_id=error_message_id):
+                self.svc.client.svctask.chvolumegroupreplication.side_effect = CLIFailureError(error_message_id)
+
+                self.svc._promote_ear_replication_to_production(OBJECT_INTERNAL_ID, is_ramen_ear=True)
+
+    @patch("controllers.array_action.array_mediator_svc.is_warning_message")
+    def test_force_promote_ramen_ear_replication_to_production_dr_storage_unreachable_raises(self, mock_warning):
+        mock_warning.return_value = False
+        for error_message_id in ('CMMVC9901E', 'CMMVC9949E'):
+            with self.subTest(error_message_id=error_message_id):
+                self.svc.client.svctask.chvolumegroupreplication.side_effect = CLIFailureError(error_message_id)
+
+                with self.assertRaises(array_errors.ForcePromoteDrStorageUnreachableError):
+                    self.svc._promote_ear_replication_to_production(OBJECT_INTERNAL_ID, is_ramen_ear=True,
+                                                                    force=True)
+
+    def test_force_promote_ramen_ear_replication_to_production_succeeds(self):
+        self.svc._promote_ear_replication_to_production(OBJECT_INTERNAL_ID, is_ramen_ear=True, force=True)
+        self.svc.client.svctask.chvolumegroupreplication.assert_called_once_with(object_id=OBJECT_INTERNAL_ID,
+                                                                                 mode='production')
+
     def test_promote_ear_replication_not_supported(self):
         replication, _ = self._prepare_mocks_for_ear_replication(False)
 
@@ -3296,7 +3321,7 @@ class TestArrayMediatorSVC(unittest.TestCase):
 
         self.assertTrue(self.svc.is_volume_in_replicated_volume_group(common_settings.VOLUME_UID))
         self.svc.client.svcinfo.lsvolumegroupreplication.assert_called_once_with(
-            object_id=svc_settings.DUMMY_VOLUME_GROUP_ID)
+            object_id=common_settings.VOLUME_GROUP_NAME)
 
     def test_is_volume_in_replicated_volume_group_false_when_no_replication_policy(self):
         self._prepare_mocks_for_is_volume_in_replicated_volume_group(replication_policy_name='')

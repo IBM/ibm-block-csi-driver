@@ -347,6 +347,13 @@ class CannotChangeHostProtocolBecauseOfMappedPorts(BaseArrayActionException):
         self.message = messages.CANNOT_CHANGE_HOST_PROTOCOL_BECAUSE_OF_MAPPED_PORTS.format(host_name)
 
 
+class ForcePromoteDrStorageUnreachableError(BaseArrayActionException):
+
+    def __init__(self, volume_group_id, message):
+        super().__init__()
+        self.message = messages.FORCE_PROMOTE_DR_STORAGE_UNREACHABLE_ERROR_MESSAGE.format(volume_group_id, message)
+
+
 class SecondaryStorageTransitionToProductionNotReadyError(BaseArrayActionException):
 
     def __init__(self, message):

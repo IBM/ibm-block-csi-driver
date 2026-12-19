@@ -10,6 +10,7 @@ import os
 from packaging.version import Version
 from pysvc import errors as svc_errors
 from pysvc.unified.client import connect
+from pysvc.unified.clispec import escape_shell_arg
 from pysvc.unified.response import CLIFailureError, SVCResponse
 from retry import retry
 
@@ -91,7 +92,7 @@ HOST_PROTOCOL = 'protocol'
 HOST_WWPN = 'WWPN'
 HOST_ISCSI_NAME = 'iscsi_name'
 HOST_PORTSET_ID = 'portset_id'
-LIST_HOSTS_CMD_FORMAT = 'lshost {HOST_ID};echo;'
+LIST_HOSTS_CMD_FORMAT = 'lshost {HOST_NAME};echo;'
 HOSTS_LIST_ERR_MSG_MAX_LENGTH = 300
 
 LUN_INTERVAL = 128
@@ -1432,20 +1433,37 @@ class SVCArrayMediator(ArrayMediatorAbstract, VolumeGroupInterface):
         except (svc_errors.CommandExecutionError, CLIFailureError) as ex:
             logger.debug("Error running lshost")
             raise ex
+        hosts_list = list(hosts_list)
         if not hosts_list:
             return []
 
         # get all hosts details by sending a single batch of commands, in which each command is per host
         detailed_hosts_list_cmd = self._get_detailed_hosts_list_cmd(hosts_list)
-        logger.debug("Sending getting detailed hosts list commands batch")
+        logger.debug("Sending detailed hosts list commands batch by host name for {} hosts ({} bytes)".format(
+            len(hosts_list), len(detailed_hosts_list_cmd)))
         raw_response = self.client.send_raw_command(detailed_hosts_list_cmd)
-        response = SVCResponse(raw_response, {'delim': ' '})
-        return response.as_list
+        self._raise_on_detailed_hosts_list_errors(raw_response)
+        detailed_hosts_list = SVCResponse(raw_response, {'delim': ' '}).as_list
+        logger.debug("Got details of {} hosts out of {} hosts in detailed hosts list".format(
+            len(detailed_hosts_list), len(hosts_list)))
+        return detailed_hosts_list
+
+    @staticmethod
+    def _raise_on_detailed_hosts_list_errors(raw_response):
+        # send_raw_command does not raise on CLI errors, a failed lshost in the batch is reported only in stderr
+        _, stderr = raw_response
+        if isinstance(stderr, bytes):
+            stderr = stderr.decode(errors='replace')
+        stderr = (stderr or '').strip()
+        if stderr:
+            raise CLIFailureError("Failed to get detailed hosts list: {}".format(
+                stderr[:HOSTS_LIST_ERR_MSG_MAX_LENGTH]))
 
     def _get_detailed_hosts_list_cmd(self, host_list):
         writer = StringIO()
         for host in host_list:
-            writer.write(LIST_HOSTS_CMD_FORMAT.format(HOST_ID=host.id))
+            # by name: through a storage partition management IP, objects in a partition must be specified by name
+            writer.write(LIST_HOSTS_CMD_FORMAT.format(HOST_NAME=escape_shell_arg(host.name)))
         return writer.getvalue()
 
     def _get_cli_host(self, id_or_name):
@@ -2072,6 +2090,7 @@ class SVCArrayMediator(ArrayMediatorAbstract, VolumeGroupInterface):
             status_message=dr_status_message
         )
 
+    @register_csi_plugin()
     def get_last_async_snapshot_info(self, volume_group_id):
         logger.info("get_last_async_snapshot_info: called for volume_group_id='{}'".format(volume_group_id))
 
@@ -2091,17 +2110,23 @@ class SVCArrayMediator(ArrayMediatorAbstract, VolumeGroupInterface):
         cli_volume = self._get_cli_volume_by_wwn(volume_id, not_exist_err=False)
         if not cli_volume:
             return False
-        cli_volume = self._get_cli_volume(cli_volume.id)
+        # Objects are referenced by name: through a storage partition management IP,
+        # objects in a partition must be specified by name (CMMVC7415E)
+        logger.debug("getting full view of volume '{}' (id '{}') by name".format(cli_volume.name, cli_volume.id))
+        cli_volume = self._get_cli_volume(cli_volume.name)
         volume_group_id = self._getattr_as_str(cli_volume, 'volume_group_id', '')
         if not volume_group_id:
             return False
-        replication_policy = self._get_replication_policy(volume_group_id)
+        volume_group_name = self._getattr_as_str(cli_volume, 'volume_group_name', '') or volume_group_id
+        logger.debug("volume '{}' is in volume group '{}' (id '{}'), getting its replication policy by name".format(
+            cli_volume.name, volume_group_name, volume_group_id))
+        replication_policy = self._get_replication_policy(volume_group_name)
         if not replication_policy:
             logger.info("volume '{}' is in volume group '{}' without a replication policy".format(
-                cli_volume.name, volume_group_id))
+                cli_volume.name, volume_group_name))
             return False
         logger.info("volume '{}' is in volume group '{}' with replication policy '{}'".format(
-            cli_volume.name, volume_group_id, replication_policy))
+            cli_volume.name, volume_group_name, replication_policy))
         return True
 
     def _is_remote_volume_uid_supported(self, raw_cli_volume):
@@ -2316,14 +2341,15 @@ class SVCArrayMediator(ArrayMediatorAbstract, VolumeGroupInterface):
         self._promote_replication_endpoint(endpoint_type, rcrelationship.name)
 
     @register_csi_plugin()
-    def promote_replication_volume(self, replication, is_ramen_ear=False):
+    def promote_replication_volume(self, replication, is_ramen_ear=False, force=False):
         if replication.replication_type == array_settings.REPLICATION_TYPE_MIRROR:
             self._promote_replication_volume(replication.name)
         elif replication.replication_type == array_settings.REPLICATION_TYPE_EAR:
             self._promote_ear_replication_volume(
                 replication.volume_group_id,
                 replication_policy=replication.name,
-                is_ramen_ear=is_ramen_ear
+                is_ramen_ear=is_ramen_ear,
+                force=force
             )
 
     def _promote_replication_volume(self, replication_name):
@@ -2334,7 +2360,8 @@ class SVCArrayMediator(ArrayMediatorAbstract, VolumeGroupInterface):
         endpoint_type = self._get_replication_endpoint_type(rcrelationship)
         self._ensure_endpoint_is_primary(rcrelationship, endpoint_type)
 
-    def _promote_ear_replication_volume(self, volume_group_id, replication_policy=None, is_ramen_ear=False):
+    def _promote_ear_replication_volume(self, volume_group_id, replication_policy=None, is_ramen_ear=False,
+                                        force=False):
         if not self._is_earreplication_supported():
             logger.info("EAR replication is not supported on the existing storage")
             return
@@ -2350,7 +2377,7 @@ class SVCArrayMediator(ArrayMediatorAbstract, VolumeGroupInterface):
         if self._get_replication_mode(volume_group_id) == array_settings.ENDPOINT_TYPE_INDEPENDENT:
             logger.info("Changing the local volume group to be a production copy")
             self._promote_ear_replication_to_production(volume_group_id, replication_policy=replication_policy,
-                                                        is_ramen_ear=is_ramen_ear)
+                                                        is_ramen_ear=is_ramen_ear, force=force)
         else:
             logger.info("Can't be promoted because the local volume group is not an independent copy")
 
@@ -2383,7 +2410,8 @@ class SVCArrayMediator(ArrayMediatorAbstract, VolumeGroupInterface):
         logger.debug("assigned replication policy '{}' to volume group '{}' in partition '{}'".format(
             replication_policy, volume_group_id, partition_name))
 
-    def _promote_ear_replication_to_production(self, volume_group_id, replication_policy=None, is_ramen_ear=False):
+    def _promote_ear_replication_to_production(self, volume_group_id, replication_policy=None,
+                                               is_ramen_ear=False, force=False):
         if replication_policy:
             vg_replication = self._lsvolumegroupreplication(volume_group_id)
             partition_name = getattr(vg_replication, 'partition_name', '') if vg_replication else ''
@@ -2404,6 +2432,13 @@ class SVCArrayMediator(ArrayMediatorAbstract, VolumeGroupInterface):
                     EAR_PROMOTE_REMOTE_UNREACHABLE,
                 )
             )
+            if is_ramen_ear and is_remote_storage_unreachable and force:
+                # A force-promote is used to restart replication, which needs the DR storage, so it must not
+                # succeed while the volume group stays independent
+                logger.warning("DR storage is unreachable, force-promote of volume group '{}' cannot restart "
+                               "replication, replication operator will retry: {}".format(volume_group_id,
+                                                                                         ex.my_message))
+                raise array_errors.ForcePromoteDrStorageUnreachableError(volume_group_id, ex.my_message)
             if is_ramen_ear and is_remote_storage_unreachable:
                 logger.warning("DR storage is unreachable, accepting promote of volume group '{}' as an independent "
                                "copy so that failover succeeds even when the DR link is down: {}".format(
