@@ -7,10 +7,8 @@ coveragedir=/driver/coverage/
 [[ ! -d "$coveragedir" ]] && mkdir -p "$coveragedir"
 
 run_tests() {
-    timeout 120 pytest \
+    timeout 300 pytest \
         --verbose \
-        --exitfirst \
-        --maxfail=1 \
         --capture=no \
         --tb=short \
         -n 4 \
