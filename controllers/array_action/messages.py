@@ -62,6 +62,8 @@ NO_FC_TARGETS_FOUND_ERROR_MESSAGE = "Could not find FC targets for storage endpo
 
 NO_NVME_FC_TARGETS_FOUND_ERROR_MESSAGE = "Could not find NVMe-FC targets for storage endpoint: {0}"
 
+NO_NVME_TCP_TARGETS_FOUND_ERROR_MESSAGE = "Could not find NVMe-TCP targets for storage endpoint: {0}"
+
 UNSUPPORTED_CONNECTIVITY_TYPE_ERROR_MESSAGE = "Unsupported connectivity type: {0}"
 
 SNAPSHOT_NOT_FOUND_ERROR_MESSAGE = "Snapshot was not found : {0} "
@@ -94,6 +96,8 @@ UNSUPPORTED_PARAMETER_THROUGH_PARTITION = "The parameter {} is not supported whe
 CANNOT_CHANGE_HOST_PROTOCOL_BECAUSE_OF_MAPPED_PORTS = "The host protocol cannot be changed"\
     " because the host {} has ports configured."
 
+FORCE_PROMOTE_DR_STORAGE_UNREACHABLE_ERROR_MESSAGE = "Force-promote cannot restart replication of volume " \
+    "group {0}, the DR storage is unreachable: {1}"
 SECONDARY_STORAGE_TRANSITION_TO_PRODUCTION_NOT_READY_ERROR_MESSAGE = "Secondary storage is not yet ready to " \
     "transition to production after becoming independent: {0}"
 
@@ -103,4 +107,4 @@ REPLICATION_POLICY_NOT_ASSIGNED_TO_PARTITION_VG_MESSAGE = "Cannot assign replica
 OPERATION_NOT_READY_ERROR_MESSAGE = "Operation not ready: {0}"
 
 REPLICATION_DESTINATION_INFO_NOT_SUPPORTED_ERROR_MESSAGE = "Replication destination info not supported for " \
-    "volume '{0}': remote_volume_uid field is not supported by storage and no dr mediator was configured"
+    "volume '{0}': remote_volume_uid field is not supported by storage"

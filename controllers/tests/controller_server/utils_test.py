@@ -7,6 +7,7 @@ from munch import Munch
 
 import controllers.servers.utils as utils
 from controllers.array_action.settings import (NVME_OVER_FC_CONNECTIVITY_TYPE,
+                                               NVME_OVER_TCP_CONNECTIVITY_TYPE,
                                                FC_CONNECTIVITY_TYPE,
                                                ISCSI_CONNECTIVITY_TYPE)
 from controllers.common.node_info import NodeIdInfo
@@ -413,12 +414,18 @@ class TestUtils(unittest.TestCase):
         self._check_node_id_parameters(node_id_info)
 
     def test_choose_connectivity_types(self):
-        nvme = NVME_OVER_FC_CONNECTIVITY_TYPE
+        nvme_fc = NVME_OVER_FC_CONNECTIVITY_TYPE
+        nvme_tcp = NVME_OVER_TCP_CONNECTIVITY_TYPE
         fc = FC_CONNECTIVITY_TYPE
         iscsi = ISCSI_CONNECTIVITY_TYPE
         expected_chosen_by_connectivities_found = {
-            (nvme, fc, iscsi): nvme, (fc, iscsi): fc,
-            (nvme,): nvme, (fc,): fc, (iscsi,): iscsi
+            (nvme_fc, fc, iscsi): nvme_fc,
+            (nvme_tcp, fc, iscsi): nvme_tcp,
+            (fc, iscsi): fc,
+            (nvme_fc,): nvme_fc,
+            (nvme_tcp,): nvme_tcp,
+            (fc,): fc,
+            (iscsi,): iscsi
         }
         for connectivities_found, expected_chosen_connectivity in expected_chosen_by_connectivities_found.items():
             actual_chosen = utils.choose_connectivity_type(list(connectivities_found))
@@ -430,7 +437,7 @@ class TestUtils(unittest.TestCase):
                                                                                  array_initiators)
             self.assertEqual(lun, publish_volume_response.publish_context["lun"])
             self.assertEqual(connectivity_type, publish_volume_response.publish_context["connectivity_type"])
-            if connectivity_type == NVME_OVER_FC_CONNECTIVITY_TYPE:
+            if connectivity_type in (NVME_OVER_FC_CONNECTIVITY_TYPE, NVME_OVER_TCP_CONNECTIVITY_TYPE):
                 self.assertEqual(",".join(array_initiators),
                                  publish_volume_response.publish_context["nvme_target_ports"])
                 self.assertIsNone(publish_volume_response.publish_context.get("fc_wwns"))
@@ -449,6 +456,9 @@ class TestUtils(unittest.TestCase):
         self._check_publish_volume_response_parameters("2", NVME_OVER_FC_CONNECTIVITY_TYPE,
                                                        ["nn-5005076810003f8c:pn-50050768101c3f8c",
                                                         "nn-5005076810003f64:pn-50050768101a3f64"])
+
+        self._check_publish_volume_response_parameters("2", NVME_OVER_TCP_CONNECTIVITY_TYPE,
+                                                       ["10.0.0.1", "10.0.0.2"])
 
         self._check_publish_volume_response_parameters("1", FC_CONNECTIVITY_TYPE, ["wwn1", "wwn2"])
 
@@ -727,7 +737,7 @@ class TestUtils(unittest.TestCase):
         # Should return False because FC WWNs don't match
         self.assertFalse(utils.are_initiators_equal(initiator_str1, initiator_str2, FC_CONNECTIVITY_TYPE))
 
-    def test_are_initiators_equal_with_protocol_nvme_match(self):
+    def test_are_initiators_equal_with_protocol_fcnvme_match(self):
         """Test protocol-specific comparison for NVMe - matching NQNs"""
         initiator_str1 = json.dumps({
             NVME_OVER_FC_CONNECTIVITY_TYPE: ["nqn.2014-08.org.nvmexpress:uuid:12345"],
@@ -742,7 +752,7 @@ class TestUtils(unittest.TestCase):
         # Should return True because NVMe NQNs match
         self.assertTrue(utils.are_initiators_equal(initiator_str1, initiator_str2, NVME_OVER_FC_CONNECTIVITY_TYPE))
 
-    def test_are_initiators_equal_with_protocol_nvme_no_match(self):
+    def test_are_initiators_equal_with_protocol_fcnvme_no_match(self):
         """Test protocol-specific comparison for NVMe - different NQNs"""
         initiator_str1 = json.dumps({
             NVME_OVER_FC_CONNECTIVITY_TYPE: ["nqn.2014-08.org.nvmexpress:uuid:12345"],
@@ -756,6 +766,34 @@ class TestUtils(unittest.TestCase):
         })
         # Should return False because NVMe NQNs don't match
         self.assertFalse(utils.are_initiators_equal(initiator_str1, initiator_str2, NVME_OVER_FC_CONNECTIVITY_TYPE))
+
+    def test_are_initiators_equal_with_protocol_nvme_tcp_match(self):
+        """Test protocol-specific comparison for NVMe-TCP - matching NQNs"""
+        initiator_str1 = json.dumps({
+            NVME_OVER_TCP_CONNECTIVITY_TYPE: ["nqn.2014-08.org.nvmexpress:uuid:12345"],
+            FC_CONNECTIVITY_TYPE: ["wwn1"],
+            ISCSI_CONNECTIVITY_TYPE: ["iqn1"]
+        })
+        initiator_str2 = json.dumps({
+            NVME_OVER_TCP_CONNECTIVITY_TYPE: ["nqn.2014-08.org.nvmexpress:uuid:12345"],
+            FC_CONNECTIVITY_TYPE: ["wwn2"],
+            ISCSI_CONNECTIVITY_TYPE: ["iqn2"]
+        })
+        self.assertTrue(utils.are_initiators_equal(initiator_str1, initiator_str2, NVME_OVER_TCP_CONNECTIVITY_TYPE))
+
+    def test_are_initiators_equal_with_protocol_nvme_tcp_no_match(self):
+        """Test protocol-specific comparison for NVMe-TCP - different NQNs"""
+        initiator_str1 = json.dumps({
+            NVME_OVER_TCP_CONNECTIVITY_TYPE: ["nqn.2014-08.org.nvmexpress:uuid:12345"],
+            FC_CONNECTIVITY_TYPE: ["wwn1"],
+            ISCSI_CONNECTIVITY_TYPE: ["iqn1"]
+        })
+        initiator_str2 = json.dumps({
+            NVME_OVER_TCP_CONNECTIVITY_TYPE: ["nqn.2014-08.org.nvmexpress:uuid:67890"],
+            FC_CONNECTIVITY_TYPE: ["wwn1"],
+            ISCSI_CONNECTIVITY_TYPE: ["iqn1"]
+        })
+        self.assertFalse(utils.are_initiators_equal(initiator_str1, initiator_str2, NVME_OVER_TCP_CONNECTIVITY_TYPE))
 
     def test_are_initiators_equal_with_protocol_none_checks_all(self):
         """Test that None protocol checks all connectivity types"""
@@ -929,6 +967,74 @@ class TestUtils(unittest.TestCase):
         result = utils.get_virt_snap_func_from_storage_class("test-volume-id")
 
         self.assertFalse(result)
+
+    def _mock_k8s_manager_for_ramen_check(self, mock_k8s_manager_class, pv_annotations=None,
+                                          storage_class_name="test-storage-class", sc_labels=None,
+                                          pv_found=True, sc_found=True):
+        mock_k8s_manager = MagicMock()
+        mock_k8s_manager_class.return_value = mock_k8s_manager
+
+        mock_pv = None
+        if pv_found:
+            mock_pv = MagicMock()
+            mock_pv.metadata.name = "test-pv"
+            mock_pv.metadata.annotations = pv_annotations
+            mock_pv.spec.storage_class_name = storage_class_name
+        mock_k8s_manager.get_persistent_volume_by_volume_handle.return_value = mock_pv
+
+        mock_sc = None
+        if sc_found:
+            mock_sc = MagicMock()
+            mock_sc.metadata.labels = sc_labels
+        mock_k8s_manager.get_storage_class.return_value = mock_sc
+        return mock_k8s_manager
+
+    @patch('controllers.servers.utils.KubernetesManager')
+    def test_is_ramen_protected_volume_true_when_pv_not_found(self, mock_k8s_manager_class):
+        mock_k8s_manager = self._mock_k8s_manager_for_ramen_check(mock_k8s_manager_class, pv_found=False)
+
+        self.assertTrue(utils.is_ramen_protected_volume("test-volume-id"))
+        mock_k8s_manager.get_persistent_volume_by_volume_handle.assert_called_once_with("test-volume-id",
+                                                                                        raise_on_error=True)
+        mock_k8s_manager.get_storage_class.assert_not_called()
+
+    @patch('controllers.servers.utils.KubernetesManager')
+    def test_is_ramen_protected_volume_true_with_destination_volume_handle_annotation(self,
+                                                                                      mock_k8s_manager_class):
+        mock_k8s_manager = self._mock_k8s_manager_for_ramen_check(
+            mock_k8s_manager_class,
+            pv_annotations={"ramendr.openshift.io/destination-volume-handle": "SVC:1;destination-uid"})
+
+        self.assertTrue(utils.is_ramen_protected_volume("test-volume-id"))
+        mock_k8s_manager.get_storage_class.assert_not_called()
+
+    @patch('controllers.servers.utils.KubernetesManager')
+    def test_is_ramen_protected_volume_false_when_pv_has_no_storage_class(self, mock_k8s_manager_class):
+        mock_k8s_manager = self._mock_k8s_manager_for_ramen_check(mock_k8s_manager_class, storage_class_name="")
+
+        self.assertFalse(utils.is_ramen_protected_volume("test-volume-id"))
+        mock_k8s_manager.get_storage_class.assert_not_called()
+
+    @patch('controllers.servers.utils.KubernetesManager')
+    def test_is_ramen_protected_volume_true_when_storage_class_not_found(self, mock_k8s_manager_class):
+        self._mock_k8s_manager_for_ramen_check(mock_k8s_manager_class, sc_found=False)
+
+        self.assertTrue(utils.is_ramen_protected_volume("test-volume-id"))
+
+    @patch('controllers.servers.utils.KubernetesManager')
+    def test_is_ramen_protected_volume_true_with_storage_id_label(self, mock_k8s_manager_class):
+        mock_k8s_manager = self._mock_k8s_manager_for_ramen_check(
+            mock_k8s_manager_class, sc_labels={"ramendr.openshift.io/storageid": "storage-id-1"})
+
+        self.assertTrue(utils.is_ramen_protected_volume("test-volume-id"))
+        mock_k8s_manager.get_storage_class.assert_called_once_with("test-storage-class")
+
+    @patch('controllers.servers.utils.KubernetesManager')
+    def test_is_ramen_protected_volume_false_without_annotation_and_label(self, mock_k8s_manager_class):
+        self._mock_k8s_manager_for_ramen_check(mock_k8s_manager_class, pv_annotations={"other": "annotation"},
+                                               sc_labels={"other": "label"})
+
+        self.assertFalse(utils.is_ramen_protected_volume("test-volume-id"))
 
     @patch('controllers.servers.utils.KubernetesManager')
     def test_get_virt_snap_func_pv_not_found(self, mock_k8s_manager_class):

@@ -40,4 +40,5 @@ REGISTRATION_MAP = {
     'add_ports_to_host': host_definition_plugin_type,
     'remove_ports_from_host': host_definition_plugin_type,
     'get_replication_destination_info': ramen_plugin_type,
+    'get_last_async_snapshot_info': ramen_plugin_type,
 }

@@ -13,9 +13,10 @@ import controllers.array_action.settings as array_settings
 import controllers.servers.messages as messages
 import controllers.servers.settings as servers_settings
 from controllers.array_action.array_action_types import ReplicationRequest
+from controllers.array_action.utils import is_connectivity_type_nvme
 from controllers.array_action.settings import NVME_OVER_FC_CONNECTIVITY_TYPE, FC_CONNECTIVITY_TYPE, \
-    ISCSI_CONNECTIVITY_TYPE, REPLICATION_COPY_TYPE_SYNC, REPLICATION_COPY_TYPE_ASYNC, REPLICATION_TYPE_MIRROR, \
-    REPLICATION_TYPE_EAR, REPLICATION_DEFAULT_COPY_TYPE
+    ISCSI_CONNECTIVITY_TYPE, NVME_OVER_TCP_CONNECTIVITY_TYPE, REPLICATION_COPY_TYPE_SYNC, REPLICATION_COPY_TYPE_ASYNC, \
+    REPLICATION_TYPE_MIRROR, REPLICATION_TYPE_EAR, REPLICATION_DEFAULT_COPY_TYPE
 from controllers.common import settings
 from controllers.common.config import config as common_config
 from controllers.common.csi_logger import get_stdout_logger
@@ -147,10 +148,20 @@ def generate_node_initiators_from_string_data(initiators_data):
         Example: Initiators(nvme_nqns=[], fc_wwns=[], iscsi_iqns=['iqn.2016-04.com.open-iscsi:8bce7b6eab12'])
     """
     initiators_data = json.loads(initiators_data)
-    nvme_nqns = initiators_data.get(array_settings.NVME_OVER_FC_CONNECTIVITY_TYPE, [])
+    if initiators_data.get(array_settings.NVME_OVER_FC_CONNECTIVITY_TYPE):
+        nvme_nqns = initiators_data.get(array_settings.NVME_OVER_FC_CONNECTIVITY_TYPE, [])
+        nvme_transport_type = array_settings.NVME_OVER_FC_CONNECTIVITY_TYPE
+    elif initiators_data.get(array_settings.NVME_OVER_TCP_CONNECTIVITY_TYPE):
+        nvme_nqns = initiators_data.get(array_settings.NVME_OVER_TCP_CONNECTIVITY_TYPE, [])
+        nvme_transport_type = array_settings.NVME_OVER_TCP_CONNECTIVITY_TYPE
+    else:
+        nvme_nqns = []
+        nvme_transport_type = array_settings.NVME_OVER_FC_CONNECTIVITY_TYPE
+
+    nvme_nqns = initiators_data.get(nvme_transport_type, [])
     fc_wwns = initiators_data.get(array_settings.FC_CONNECTIVITY_TYPE, [])
     iscsi_iqns = initiators_data.get(array_settings.ISCSI_CONNECTIVITY_TYPE, [])
-    return Initiators(nvme_nqns, fc_wwns, iscsi_iqns)
+    return Initiators(nvme_nqns, fc_wwns, iscsi_iqns, nvme_transport_type)
 
 
 def convert_initiators_to_json_string(initiators):
@@ -161,11 +172,13 @@ def convert_initiators_to_json_string(initiators):
         initiators: Initiators object
 
     Returns:
-        JSON string with initiators
+        JSON string with initiators.
+        NQNs are stored under the key matching initiators.nvme_transport_type so that
+        the transport type survives a serialise/deserialise round-trip.
         Example: '{"nvmeofc":[],"fc":[],"iscsi":["iqn.2016-04.com.open-iscsi:8bce7b6eab12"]}'
     """
     initiators_dict = {
-        array_settings.NVME_OVER_FC_CONNECTIVITY_TYPE: initiators.nvme_nqns,
+        initiators.nvme_transport_type: initiators.nvme_nqns,
         array_settings.FC_CONNECTIVITY_TYPE: initiators.fc_wwns,
         array_settings.ISCSI_CONNECTIVITY_TYPE: initiators.iscsi_iqns
     }
@@ -214,7 +227,7 @@ def are_initiators_equal(initiator_str1, initiator_str2, protocol=None):
             return iscsi_equal
         elif protocol == FC_CONNECTIVITY_TYPE:
             return fc_equal
-        elif protocol == NVME_OVER_FC_CONNECTIVITY_TYPE:
+        elif is_connectivity_type_nvme(protocol):
             return nvme_equal
         else:
             return nvme_equal and fc_equal and iscsi_equal
@@ -363,34 +376,6 @@ def get_array_connection_info_from_secrets(secrets, topologies=None, system_id=N
     return _get_array_connection_info_from_system_info(system_info, system_id)
 
 
-def get_dr_array_connection_info_from_secrets(secrets):
-    dr_address = secrets.get(servers_settings.SECRET_DR_ARRAY_PARAMETER)
-    if not dr_address:
-        return None
-    dr_secrets = dict(secrets)
-    dr_secrets[servers_settings.SECRET_ARRAY_PARAMETER] = dr_address
-
-    dr_username = secrets.get(servers_settings.SECRET_DR_USERNAME_PARAMETER)
-    dr_password = secrets.get(servers_settings.SECRET_DR_PASSWORD_PARAMETER)
-
-    if dr_username and dr_password:
-        dr_secrets[servers_settings.SECRET_USERNAME_PARAMETER] = dr_username
-        dr_secrets[servers_settings.SECRET_PASSWORD_PARAMETER] = dr_password
-        logger.info("dr_username and dr_password found, using dedicated dr credentials")
-    elif dr_username and not dr_password:
-        logger.warning("dr_username provided but dr_password missing, falling back to primary password")
-    elif dr_password and not dr_username:
-        logger.warning("dr_password provided but dr_username missing, falling back to primary username")
-    else:
-        logger.info("dr_username and dr_password not provided, falling back to primary username and password")
-
-    return _get_array_connection_info_from_system_info(dr_secrets, system_id=None)
-
-
-def should_force_dr_mediator(secrets):
-    return secrets.get(servers_settings.SECRET_DR_FORCE_REMOTE_STORAGE_LOOKUP_PARAMETER, '').lower() == 'true'
-
-
 def get_volume_parameters(parameters, system_id=None):
     return get_object_parameters(parameters, servers_settings.PARAMETERS_VOLUME_NAME_PREFIX, system_id)
 
@@ -457,6 +442,53 @@ def get_virt_snap_func_from_storage_class(source_volume_id):
     logger.debug("virt_snap_func={} from StorageClass '{}'".format(virt_snap_func, storage_class_name))
 
     return virt_snap_func
+
+
+def is_ramen_protected_volume(volume_handle):
+    """
+    Returns False only when the volume is proven not to be protected by Ramen.
+    In any case that cannot be verified, returns True, so the volume is not deleted.
+    """
+    kubernetes_manager = KubernetesManager()
+    persistent_volume = kubernetes_manager.get_persistent_volume_by_volume_handle(volume_handle,
+                                                                                  raise_on_error=True)
+    if not persistent_volume:
+        logger.warning("PersistentVolume with volume handle '{}' was not found, "
+                       "treating it as protected by Ramen".format(volume_handle))
+        return True
+
+    pv_name = persistent_volume.metadata.name
+    annotations = persistent_volume.metadata.annotations or {}
+    destination_volume_handle = annotations.get(servers_settings.RAMEN_DESTINATION_VOLUME_HANDLE_ANNOTATION)
+    if destination_volume_handle:
+        logger.info("PersistentVolume '{}' has annotation '{}': '{}', it is protected by Ramen".format(
+            pv_name, servers_settings.RAMEN_DESTINATION_VOLUME_HANDLE_ANNOTATION, destination_volume_handle))
+        return True
+
+    storage_class_name = persistent_volume.spec.storage_class_name
+    if not storage_class_name:
+        logger.info("PersistentVolume '{}' has no StorageClass, it is not protected by Ramen".format(pv_name))
+        return False
+
+    storage_class = kubernetes_manager.get_storage_class(storage_class_name)
+    if not storage_class:
+        logger.warning("StorageClass '{}' of PersistentVolume '{}' was not found, "
+                       "treating it as protected by Ramen".format(storage_class_name, pv_name))
+        return True
+
+    labels = storage_class.metadata.labels or {}
+    storage_id = labels.get(servers_settings.RAMEN_STORAGE_ID_LABEL)
+    if storage_id:
+        logger.info("StorageClass '{}' of PersistentVolume '{}' has label '{}': '{}', "
+                    "it is protected by Ramen".format(storage_class_name, pv_name,
+                                                      servers_settings.RAMEN_STORAGE_ID_LABEL, storage_id))
+        return True
+
+    logger.info("PersistentVolume '{}' has no annotation '{}' and its StorageClass '{}' has no label '{}', "
+                "it is not protected by Ramen".format(pv_name,
+                                                      servers_settings.RAMEN_DESTINATION_VOLUME_HANDLE_ANNOTATION,
+                                                      storage_class_name, servers_settings.RAMEN_STORAGE_ID_LABEL))
+    return False
 
 
 def get_volume_id(new_volume, system_id):
@@ -913,17 +945,22 @@ def get_object_id_info(full_object_id, object_type):
     return ObjectIdInfo(array_type=array_type, system_id=system_id, internal_id=internal_id, uid=strong_id)
 
 
+# Note: A host can have either nvme-fc or nvme-tcp connectivity,
+# so their relative ordering does not matter.
+CONNECTIVITY_TYPE_PRIORITY = [
+    NVME_OVER_FC_CONNECTIVITY_TYPE,
+    NVME_OVER_TCP_CONNECTIVITY_TYPE,
+    FC_CONNECTIVITY_TYPE,
+    ISCSI_CONNECTIVITY_TYPE,
+]
+
+
 def choose_connectivity_type(connectivity_types):
     logger.debug("choosing connectivity type for connectivity types : {0}".format(connectivity_types))
-    if NVME_OVER_FC_CONNECTIVITY_TYPE in connectivity_types:
-        logger.debug("connectivity type is : {0}".format(NVME_OVER_FC_CONNECTIVITY_TYPE))
-        return NVME_OVER_FC_CONNECTIVITY_TYPE
-    if FC_CONNECTIVITY_TYPE in connectivity_types:
-        logger.debug("connectivity type is : {0}".format(FC_CONNECTIVITY_TYPE))
-        return FC_CONNECTIVITY_TYPE
-    if ISCSI_CONNECTIVITY_TYPE in connectivity_types:
-        logger.debug("connectivity type is : {0}".format(ISCSI_CONNECTIVITY_TYPE))
-        return ISCSI_CONNECTIVITY_TYPE
+    for connectivity_type in CONNECTIVITY_TYPE_PRIORITY:
+        if connectivity_type in connectivity_types:
+            logger.debug("connectivity type is : {0}".format(connectivity_type))
+            return connectivity_type
     return None
 
 
@@ -949,7 +986,10 @@ def generate_csi_publish_volume_response(lun, connectivity_type, array_initiator
         array_initiators_param = common_config.controller.publish_context_array_iqn
         publish_context[array_initiators_param] = separator.join(array_initiators.keys())
 
-    elif connectivity_type == NVME_OVER_FC_CONNECTIVITY_TYPE:
+    elif is_connectivity_type_nvme(connectivity_type):
+        # Both NVMe transports share the same publish context key. The node driver
+        # distinguishes FC (nn-...:pn-... WWN pairs) from TCP (IP addresses) via
+        # the connectivity_type key that is also present in the publish context.
         array_initiators_param = common_config.controller.publish_context_nvme_initiators
         joined_initiators = separator.join(array_initiators)
         publish_context[array_initiators_param] = joined_initiators
@@ -1097,7 +1137,7 @@ def validate_parameters_match_source_volume(space_efficiency, required_bytes, vo
 
 def _get_connectivity_type_by_initiators(initiators):
     if initiators.nvme_nqns:
-        return NVME_OVER_FC_CONNECTIVITY_TYPE
+        return initiators.nvme_transport_type
     if initiators.fc_wwns:
         return FC_CONNECTIVITY_TYPE
     if initiators.iscsi_iqns:
@@ -1120,9 +1160,10 @@ def get_connectivity_type_ports(initiators, connectivity_type):
 
 
 def _validate_connectivity_type(connectivity_type):
-    if connectivity_type != array_settings.NVME_OVER_FC_CONNECTIVITY_TYPE and \
-            connectivity_type != array_settings.FC_CONNECTIVITY_TYPE and \
-            connectivity_type != array_settings.ISCSI_CONNECTIVITY_TYPE and connectivity_type:
+    if connectivity_type not in (array_settings.NVME_OVER_FC_CONNECTIVITY_TYPE,
+                                 array_settings.NVME_OVER_TCP_CONNECTIVITY_TYPE,
+                                 array_settings.FC_CONNECTIVITY_TYPE,
+                                 array_settings.ISCSI_CONNECTIVITY_TYPE) and connectivity_type:
         raise array_errors.UnsupportedConnectivityTypeError(connectivity_type)
 
 
@@ -1194,8 +1235,12 @@ def get_replication_object_type_and_id_info(request, require_replication_source=
     return object_type, object_id_info
 
 
+def is_ramen_ear_replication(object_type, replication_type):
+    return object_type == servers_settings.VOLUME_TYPE_NAME and replication_type == array_settings.REPLICATION_TYPE_EAR
+
+
 def resolve_ramen_ear_volume_to_volume_group(object_type, object_id_info, replication_type, mediator):
-    if object_type != servers_settings.VOLUME_TYPE_NAME or replication_type != array_settings.REPLICATION_TYPE_EAR:
+    if not is_ramen_ear_replication(object_type, replication_type):
         return object_type, object_id_info
 
     volume_uid = object_id_info.ids.uid

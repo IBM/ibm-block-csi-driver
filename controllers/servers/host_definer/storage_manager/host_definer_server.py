@@ -5,6 +5,7 @@ from controllers.array_action import settings as array_config
 from controllers.array_action import errors as array_errors
 from controllers.array_action.errors import HostNotFoundError, HostAlreadyExists
 from controllers.array_action.storage_agent import detect_array_type, get_agent
+from controllers.array_action.utils import is_connectivity_type_nvme
 from controllers.common.csi_logger import get_stdout_logger
 from controllers.common.node_info import NodeIdInfo
 import controllers.common.settings as common_settings
@@ -134,16 +135,9 @@ class HostDefinerServicer:
                 raise ex
 
     def _is_protocol_switched(self, connectivity_type_from_user, connectivity_type_from_host):
-        return self._is_switching_from_nvme_to_scsi(connectivity_type_from_user, connectivity_type_from_host) or \
-            self._is_switching_from_scsi_to_nvme(connectivity_type_from_user, connectivity_type_from_host)
-
-    def _is_switching_from_nvme_to_scsi(self, connectivity_type_from_user, connectivity_type_from_host):
-        return self._is_protocol_nvme(connectivity_type_from_host) and \
-            self._is_protocol_scsi(connectivity_type_from_user)
-
-    def _is_switching_from_scsi_to_nvme(self, connectivity_type_from_user, connectivity_type_from_host):
-        return self._is_protocol_scsi(connectivity_type_from_host) and \
-            self._is_protocol_nvme(connectivity_type_from_user)
+        user_protocol = self._get_host_protocol(connectivity_type_from_user)
+        host_protocol = self._get_host_protocol(connectivity_type_from_host)
+        return bool(user_protocol and host_protocol and user_protocol != host_protocol)
 
     def _change_host_protocol(self, array_mediator, host_name, existing_connectivity_type, request):
         logger.info(messages.HOST_PROTOCOL_SHOULD_BE_CHANGED.format(host_name))
@@ -240,23 +234,22 @@ class HostDefinerServicer:
             return Initiators(fc_wwns=ports)
         elif connectivity_type == array_config.ISCSI_CONNECTIVITY_TYPE:
             return Initiators(iscsi_iqns=ports)
-        elif connectivity_type == array_config.NVME_OVER_FC_CONNECTIVITY_TYPE:
-            return Initiators(nvme_nqns=ports)
+        elif is_connectivity_type_nvme(connectivity_type):
+            return Initiators(nvme_nqns=ports, nvme_transport_type=connectivity_type)
         else:
             return Initiators()
 
     def _get_host_protocol(self, connectivity_type):
         if self._is_protocol_scsi(connectivity_type):
             return common_settings.SCSI_PROTOCOL
-        if self._is_protocol_nvme(connectivity_type):
-            return common_settings.NVME_PROTOCOL
+        if connectivity_type == array_config.NVME_OVER_FC_CONNECTIVITY_TYPE:
+            return common_settings.FCNVME_PROTOCOL
+        if connectivity_type == array_config.NVME_OVER_TCP_CONNECTIVITY_TYPE:
+            return common_settings.TCPNVME_PROTOCOL
         return ''
 
     def _is_protocol_scsi(self, connectivity_type):
         return connectivity_type in [array_config.FC_CONNECTIVITY_TYPE, array_config.ISCSI_CONNECTIVITY_TYPE]
-
-    def _is_protocol_nvme(self, connectivity_type):
-        return connectivity_type == array_config.NVME_OVER_FC_CONNECTIVITY_TYPE
 
     def _create_host(self, host, array_mediator, request):
         initiators = get_initiators_from_csi_node(

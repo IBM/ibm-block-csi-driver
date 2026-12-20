@@ -13,17 +13,19 @@ import controllers.tests.array_action.svc.test_settings as svc_settings
 import controllers.tests.array_action.test_settings as array_settings
 import controllers.tests.common.test_settings as common_settings
 from controllers.array_action.array_action_types import ReplicationRequest, ReplicationInfo, ReplicationStatus
+import controllers.array_action.array_mediator_svc as array_mediator_svc
 from controllers.array_action.array_mediator_svc import SVCArrayMediator, build_kwargs_from_parameters, \
     FCMAP_STATUS_DONE, YES
 from controllers.array_action.settings import (REPLICATION_TYPE_MIRROR, REPLICATION_TYPE_EAR,
                                                RCRELATIONSHIP_STATE_READY, ENDPOINT_TYPE_PRODUCTION,
                                                HEALTHY_DR_LINK_STATES, DEGRADED_DR_LINK_STATES, FAILED_DR_LINK_STATES,
-                                               DR_LINK_STATUS_DISCONNECTED,
-                                               DR_LINK_STATUS_SUSPENDED_MISSING_CONNECTIVITY)
+                                               DR_LINK_STATUS_DISCONNECTED, DR_LINK_STATUS_RUNNING,
+                                               DR_LINK_STATUS_SUSPENDED, DR_LINK_STATUS_SUSPENDED_MISSING_CONNECTIVITY)
 from controllers.common.node_info import Initiators
 from controllers.common.settings import ARRAY_TYPE_SVC, SPACE_EFFICIENCY_THIN, SPACE_EFFICIENCY_COMPRESSED, \
     SPACE_EFFICIENCY_DEDUPLICATED_COMPRESSED, SPACE_EFFICIENCY_DEDUPLICATED_THIN, SPACE_EFFICIENCY_DEDUPLICATED, \
-    SPACE_EFFICIENCY_THICK, EAR_VOLUME_FC_MAP_COUNT, SCSI_PROTOCOL, NVME_PROTOCOL
+    SPACE_EFFICIENCY_THICK, EAR_VOLUME_FC_MAP_COUNT, SCSI_PROTOCOL, FCNVME_PROTOCOL, TCPNVME_PROTOCOL
+
 from controllers.tests import utils
 from controllers.tests.common.test_settings import OBJECT_INTERNAL_ID, \
     OTHER_OBJECT_INTERNAL_ID, REPLICATION_NAME, SYSTEM_ID, COPY_TYPE
@@ -34,6 +36,8 @@ EMPTY_BYTES = b""
 class TestArrayMediatorSVC(unittest.TestCase):
 
     def setUp(self):
+        array_mediator_svc._ear_demote_states.clear()
+        self.addCleanup(array_mediator_svc._ear_demote_states.clear)
         self.endpoint = [common_settings.SECRET_MANAGEMENT_ADDRESS_VALUE]
         with patch("controllers.array_action.array_mediator_svc.SVCArrayMediator._connect"):
             self.svc = SVCArrayMediator(common_settings.SECRET_USERNAME_VALUE, common_settings.SECRET_PASSWORD_VALUE,
@@ -42,7 +46,8 @@ class TestArrayMediatorSVC(unittest.TestCase):
         self.svc.client.svcinfo.lssystem.return_value = [
             Munch({svc_settings.LSSYSTEM_LOCATION_ATTR_KEY: svc_settings.LOCAL_LOCATION,
                    svc_settings.LSSYSTEM_ID_ALIAS_ATTR_KEY: svc_settings.DUMMY_ID_ALIAS,
-                   svc_settings.LSSYSTEM_CODE_LEVEL_ATTR_KEY: svc_settings.CODE_LEVEL})]
+                   svc_settings.LSSYSTEM_CODE_LEVEL_ATTR_KEY: svc_settings.CODE_LEVEL,
+                   svc_settings.LSSYSTEM_TIME_ZONE_ATTR_KEY: svc_settings.UTC_TIME_ZONE})]
         node = self._mock_node()
         self.svc.client.svcinfo.lsnode.return_value = [node]
         lsportip_port = Munch(
@@ -75,6 +80,17 @@ class TestArrayMediatorSVC(unittest.TestCase):
                       svc_settings.FCMAP_STATUS_ATTR_KEY: FCMAP_STATUS_DONE,
                       svc_settings.FCMAP_COPY_RATE_ATTR_KEY: svc_settings.DUMMY_COPY_RATE,
                       svc_settings.FCMAP_RC_CONTROLLED_ATTR_KEY: svc_settings.NO_VALUE_ALIAS})
+
+    def test_get_nvme_fc_target_ports_filters_ports_on_array(self):
+        self.svc.client.svcinfo.lstargetportfc.return_value = [
+            Munch({'WWPN': 'ABCDEF', 'WWNN': '123456'})
+        ]
+
+        ports = self.svc.get_nvme_fc_target_ports()
+
+        self.assertEqual(['nn-123456:pn-abcdef'], ports)
+        self.svc.client.svcinfo.lstargetportfc.assert_called_once_with(
+            filtervalue='protocol=nvme:host_io_permitted=yes')
 
     @patch("controllers.array_action.array_mediator_svc.connect")
     def test_init_unsupported_system_version(self, connect_mock):
@@ -356,6 +372,31 @@ class TestArrayMediatorSVC(unittest.TestCase):
         self.svc.client.svctask.chvolumegroupreplication.assert_called_once_with(object_id=OBJECT_INTERNAL_ID,
                                                                                  mode='production')
 
+    @patch("controllers.array_action.array_mediator_svc.is_warning_message")
+    def test_promote_ramen_ear_replication_to_production_dr_storage_unreachable_accepted(self, mock_warning):
+        mock_warning.return_value = False
+        for error_message_id in ('CMMVC9901E', 'CMMVC9949E'):
+            with self.subTest(error_message_id=error_message_id):
+                self.svc.client.svctask.chvolumegroupreplication.side_effect = CLIFailureError(error_message_id)
+
+                self.svc._promote_ear_replication_to_production(OBJECT_INTERNAL_ID, is_ramen_ear=True)
+
+    @patch("controllers.array_action.array_mediator_svc.is_warning_message")
+    def test_force_promote_ramen_ear_replication_to_production_dr_storage_unreachable_raises(self, mock_warning):
+        mock_warning.return_value = False
+        for error_message_id in ('CMMVC9901E', 'CMMVC9949E'):
+            with self.subTest(error_message_id=error_message_id):
+                self.svc.client.svctask.chvolumegroupreplication.side_effect = CLIFailureError(error_message_id)
+
+                with self.assertRaises(array_errors.ForcePromoteDrStorageUnreachableError):
+                    self.svc._promote_ear_replication_to_production(OBJECT_INTERNAL_ID, is_ramen_ear=True,
+                                                                    force=True)
+
+    def test_force_promote_ramen_ear_replication_to_production_succeeds(self):
+        self.svc._promote_ear_replication_to_production(OBJECT_INTERNAL_ID, is_ramen_ear=True, force=True)
+        self.svc.client.svctask.chvolumegroupreplication.assert_called_once_with(object_id=OBJECT_INTERNAL_ID,
+                                                                                 mode='production')
+
     def test_promote_ear_replication_not_supported(self):
         replication, _ = self._prepare_mocks_for_ear_replication(False)
 
@@ -377,12 +418,20 @@ class TestArrayMediatorSVC(unittest.TestCase):
 
     def test_demote_ear_replication_volume(self):
         replication, _ = self._prepare_mocks_for_ear_replication(is_ear_supported=True)
+        self.svc.demote_replication_volume(replication)
+        self.svc.client.svcinfo.lsvolumegroupreplication.assert_not_called()
+        self.svc.client.svctask.chvolumegroupreplication.assert_not_called()
+
+    def test_demote_ramen_ear_replication_volume(self):
+        replication, _ = self._prepare_mocks_for_ear_replication(is_ear_supported=True)
         # Mock volume group replication with checkpoint achieved
-        mock_vg_replication = Mock(checkpoint_achieved='yes')
+        mock_vg_replication = Mock(checkpoint_achieved='yes', local_dr_replication_mode='production',
+                                   dr_link_status=DR_LINK_STATUS_RUNNING)
         self.svc.client.svcinfo.lsvolumegroupreplication.return_value = Mock(
             as_single_element=mock_vg_replication)
+        self._mock_volume_group_volumes_and_mappings()
 
-        self.svc.demote_replication_volume(replication)
+        self.svc.demote_replication_volume(replication, True)
 
         # Verify checkpoint was created and status was checked
         self.svc.client.svctask.chvolumegroupreplication.assert_called_once()
@@ -1761,6 +1810,18 @@ class TestArrayMediatorSVC(unittest.TestCase):
         self.assertEqual({array_settings.NVME_OVER_FC_CONNECTIVITY_TYPE}, connectivity_types)
         self.svc.client.svcinfo.lsnvmefabric.assert_called_once_with(remotenqn=array_settings.DUMMY_NVME_NQN1)
 
+    def test_get_host_by_identifiers_return_nvme_tcp_host_by_host_protocol(self):
+        self._prepare_mocks_for_get_host_by_identifiers(nvme_host_names=[array_settings.DUMMY_HOST_NAME3],
+                                                        connectivity_types=[
+                                                            array_settings.NVME_OVER_FC_CONNECTIVITY_TYPE])
+        self._prepare_mocks_for_get_host_with_ports(svc_settings.HOST_NQN)
+        self.svc.client.svcinfo.lshost.return_value.as_single_element[
+            svc_settings.HOST_PROTOCOL] = svc_settings.MKHOST_TCPNVME_PROTOCOL_VALUE
+        hostname, connectivity_types = self.svc.get_host_by_host_identifiers(
+            Initiators([array_settings.DUMMY_NVME_NQN1], [], []))
+        self.assertEqual(array_settings.DUMMY_HOST_NAME3, hostname)
+        self.assertEqual({array_settings.NVME_OVER_TCP_CONNECTIVITY_TYPE}, connectivity_types)
+
     @patch.object(SVCResponse, svc_settings.SVC_RESPONSE_AS_LIST, new_callable=PropertyMock)
     def test_get_host_by_identifiers_slow_no_other_ports_return_nvme_host(self, svc_response):
         host_with_nqn = self._get_host_as_munch(array_settings.DUMMY_HOST_ID1, common_settings.HOST_NAME,
@@ -1886,10 +1947,11 @@ class TestArrayMediatorSVC(unittest.TestCase):
             connectivity_types)
 
     def _get_host_as_munch(self, host_id, host_name, nqn_list=None, wwpns_list=None, iscsi_names_list=None,
-                           portset_id=None):
+                           portset_id=None, protocol=svc_settings.MKHOST_FCNVME_PROTOCOL_VALUE):
         host = Munch(id=host_id, name=host_name)
         if nqn_list:
             host.nqn = nqn_list
+            host.protocol = protocol
         if wwpns_list:
             host.WWPN = wwpns_list
         if iscsi_names_list:
@@ -2021,12 +2083,23 @@ class TestArrayMediatorSVC(unittest.TestCase):
                                                                        force=True,
                                                                        scsi=array_settings.DUMMY_LUN_ID)
 
-    def test_map_volume_nvme_success(self):
+    def test_map_volume_fcnvme_success(self):
         self.svc.client.svctask.mkvdiskhostmap.return_value = None
         self.svc.client.svcinfo.lsvdisk.return_value = Mock(
             as_single_element=self._get_cli_volume(name=common_settings.VOLUME_NAME))
         lun = self.svc.map_volume(common_settings.VOLUME_UID, common_settings.HOST_NAME,
                                   array_settings.NVME_OVER_FC_CONNECTIVITY_TYPE)
+        self.assertEqual("", lun)
+        self.svc.client.svctask.mkvdiskhostmap.assert_called_once_with(host=common_settings.HOST_NAME,
+                                                                       object_id=common_settings.VOLUME_NAME,
+                                                                       force=True)
+
+    def test_map_volume_nvme_tcp_success(self):
+        self.svc.client.svctask.mkvdiskhostmap.return_value = None
+        self.svc.client.svcinfo.lsvdisk.return_value = Mock(
+            as_single_element=self._get_cli_volume(name=common_settings.VOLUME_NAME))
+        lun = self.svc.map_volume(common_settings.VOLUME_UID, common_settings.HOST_NAME,
+                                  array_settings.NVME_OVER_TCP_CONNECTIVITY_TYPE)
         self.assertEqual("", lun)
         self.svc.client.svctask.mkvdiskhostmap.assert_called_once_with(host=common_settings.HOST_NAME,
                                                                        object_id=common_settings.VOLUME_NAME,
@@ -2164,6 +2237,73 @@ class TestArrayMediatorSVC(unittest.TestCase):
             svc_errors.CommandExecutionError(array_settings.DUMMY_ERROR_MESSAGE)]
         with self.assertRaises(svc_errors.CommandExecutionError):
             self.svc.get_array_fc_wwns(common_settings.HOST_NAME)
+
+    def _mock_portset(self, portset_id, portset_name):
+        return Munch({svc_settings.LSPORTSET_ID_ATTR_KEY: portset_id,
+                      svc_settings.LSPORTSET_NAME_ATTR_KEY: portset_name,
+                      svc_settings.LSPORTSET_TYPE_ATTR_KEY: 'host',
+                      svc_settings.LSPORTSET_PORT_TYPE_ATTR_KEY: 'ethernet'})
+
+    def _mock_ip_port(self, portset_name, ip_address):
+        return Munch({'portset_name': portset_name,
+                      svc_settings.IP_ADDRESS_KEY: ip_address})
+
+    def test_get_nvme_tcp_target_ips_success_single_portset(self):
+        portset = self._mock_portset(svc_settings.DUMMY_INTERNAL_ID1, svc_settings.DUMMY_PORTSET_NAME1)
+        self.svc.client.svcinfo.lsportset.return_value = [portset]
+        ip_port_1 = self._mock_ip_port(svc_settings.DUMMY_PORTSET_NAME1, array_settings.DUMMY_IP_ADDRESS1)
+        ip_port_2 = self._mock_ip_port(svc_settings.DUMMY_PORTSET_NAME1, array_settings.DUMMY_IP_ADDRESS2)
+        self.svc.client.svcinfo.lsip.return_value = [ip_port_1, ip_port_2]
+
+        target_ips = self.svc.get_nvme_tcp_target_ips()
+
+        self.svc.client.svcinfo.lsportset.assert_called_once_with(filtervalue='type=host:port_type=ethernet')
+        self.svc.client.svcinfo.lsip.assert_called_once_with(
+            filtervalue='portset_name={}'.format(svc_settings.DUMMY_PORTSET_NAME1))
+        self.assertEqual([array_settings.DUMMY_IP_ADDRESS1, array_settings.DUMMY_IP_ADDRESS2], target_ips)
+
+    def test_get_nvme_tcp_target_ips_success_multiple_portsets(self):
+        portset1 = self._mock_portset(svc_settings.DUMMY_INTERNAL_ID1, svc_settings.DUMMY_PORTSET_NAME1)
+        portset2 = self._mock_portset(svc_settings.DUMMY_INTERNAL_ID2, svc_settings.DUMMY_PORTSET_NAME2)
+        self.svc.client.svcinfo.lsportset.return_value = [portset1, portset2]
+        ip_port_1 = self._mock_ip_port(svc_settings.DUMMY_PORTSET_NAME1, array_settings.DUMMY_IP_ADDRESS1)
+        ip_port_2 = self._mock_ip_port(svc_settings.DUMMY_PORTSET_NAME2, array_settings.DUMMY_IP_ADDRESS2)
+        self.svc.client.svcinfo.lsip.side_effect = [[ip_port_1], [ip_port_2]]
+
+        target_ips = self.svc.get_nvme_tcp_target_ips()
+
+        self.assertEqual(2, self.svc.client.svcinfo.lsip.call_count)
+        self.assertEqual([array_settings.DUMMY_IP_ADDRESS1, array_settings.DUMMY_IP_ADDRESS2], target_ips)
+
+    def test_get_nvme_tcp_target_ips_no_portsets_raises_error(self):
+        self.svc.client.svcinfo.lsportset.return_value = []
+
+        with self.assertRaises(array_errors.NoNvmeTcpTargetsFoundError):
+            self.svc.get_nvme_tcp_target_ips()
+
+    def test_get_nvme_tcp_target_ips_portsets_but_no_ips_raises_error(self):
+        portset = self._mock_portset(svc_settings.DUMMY_INTERNAL_ID1, svc_settings.DUMMY_PORTSET_NAME1)
+        self.svc.client.svcinfo.lsportset.return_value = [portset]
+        self.svc.client.svcinfo.lsip.return_value = []
+
+        with self.assertRaises(array_errors.NoNvmeTcpTargetsFoundError):
+            self.svc.get_nvme_tcp_target_ips()
+
+    def test_get_nvme_tcp_target_ips_lsportset_raises_error(self):
+        self.svc.client.svcinfo.lsportset.side_effect = [
+            svc_errors.CommandExecutionError(array_settings.DUMMY_ERROR_MESSAGE)]
+
+        with self.assertRaises(svc_errors.CommandExecutionError):
+            self.svc.get_nvme_tcp_target_ips()
+
+    def test_get_nvme_tcp_target_ips_lsip_raises_error(self):
+        portset = self._mock_portset(svc_settings.DUMMY_INTERNAL_ID1, svc_settings.DUMMY_PORTSET_NAME1)
+        self.svc.client.svcinfo.lsportset.return_value = [portset]
+        self.svc.client.svcinfo.lsip.side_effect = [
+            svc_errors.CommandExecutionError(array_settings.DUMMY_ERROR_MESSAGE)]
+
+        with self.assertRaises(svc_errors.CommandExecutionError):
+            self.svc.get_nvme_tcp_target_ips()
 
     def _mock_lsfabric_port(self, remote_wwpn, remote_nportid, port_id, node_name, local_wwpn, local_port,
                             local_nportid, state):
@@ -2324,7 +2464,7 @@ class TestArrayMediatorSVC(unittest.TestCase):
             array_settings.NVME_OVER_FC_CONNECTIVITY_TYPE, array_settings.DUMMY_MULTIPLE_IO_GROUP_STRING)
         self.svc.client.svctask.mkhost.assert_called_once_with(name=common_settings.HOST_NAME,
                                                                nqn=array_settings.DUMMY_NVME_NQN1,
-                                                               protocol=svc_settings.MKHOST_NVME_PROTOCOL_VALUE,
+                                                               protocol=svc_settings.MKHOST_FCNVME_PROTOCOL_VALUE,
                                                                iogrp=array_settings.DUMMY_MULTIPLE_IO_GROUP_STRING)
 
     def test_create_host_nvme_success_force_portset(self):
@@ -2338,7 +2478,7 @@ class TestArrayMediatorSVC(unittest.TestCase):
                 array_settings.NVME_OVER_FC_CONNECTIVITY_TYPE, array_settings.DUMMY_MULTIPLE_IO_GROUP_STRING)
             self.svc.client.svctask.mkhost.assert_called_once_with(name=common_settings.HOST_NAME,
                                                                    nqn=array_settings.DUMMY_NVME_NQN1,
-                                                                   protocol=svc_settings.MKHOST_NVME_PROTOCOL_VALUE,
+                                                                   protocol=svc_settings.MKHOST_FCNVME_PROTOCOL_VALUE,
                                                                    iogrp=array_settings.DUMMY_MULTIPLE_IO_GROUP_STRING,
                                                                    portset='2')
 
@@ -2406,7 +2546,7 @@ class TestArrayMediatorSVC(unittest.TestCase):
         with self.assertRaises(array_errors.UnsupportedConnectivityTypeError):
             self.svc.create_host(common_settings.HOST_NAME,
                                  Initiators([], [], [array_settings.DUMMY_NODE1_IQN]),
-                                 svc_settings.MKHOST_NVME_PROTOCOL_VALUE,
+                                 svc_settings.MKHOST_FCNVME_PROTOCOL_VALUE,
                                  array_settings.DUMMY_MULTIPLE_IO_GROUP_STRING)
         self.svc.client.svctask.mkhost.assert_not_called()
 
@@ -2546,6 +2686,7 @@ class TestArrayMediatorSVC(unittest.TestCase):
 
     def test_get_host_connectivity_port_success(self):
         self._test_get_host_connectivity_port(svc_settings.HOST_NQN, array_settings.NVME_OVER_FC_CONNECTIVITY_TYPE)
+        self._test_get_host_connectivity_port(svc_settings.HOST_NQN, array_settings.NVME_OVER_TCP_CONNECTIVITY_TYPE)
         self._test_get_host_connectivity_port(svc_settings.HOST_WWPN, array_settings.FC_CONNECTIVITY_TYPE)
         self._test_get_host_connectivity_port(svc_settings.HOST_ISCSI_NAME, array_settings.ISCSI_CONNECTIVITY_TYPE)
 
@@ -2553,16 +2694,24 @@ class TestArrayMediatorSVC(unittest.TestCase):
         with self.assertRaises(array_errors.UnsupportedConnectivityTypeError):
             self.svc.get_host_connectivity_ports(common_settings.HOST_NAME, 'some_connectivity_type')
 
-    def _test_get_host_connectivity_type(self, connectivity_attribute_name, connectivity_type):
+    def _test_get_host_connectivity_type(self, connectivity_attribute_name, connectivity_type, protocol=None):
         self._prepare_mocks_for_get_host_with_ports(connectivity_attribute_name)
+        if protocol:
+            self.svc.client.svcinfo.lshost.return_value.as_single_element[svc_settings.HOST_PROTOCOL] = protocol
         result = self.svc.get_host_connectivity_type(common_settings.HOST_NAME)
         self.assertEqual(result, connectivity_type)
 
     def test_get_host_connectivity_type_success(self):
-        self._test_get_host_connectivity_type(svc_settings.HOST_NQN, array_settings.NVME_OVER_FC_CONNECTIVITY_TYPE)
+        self._test_get_host_connectivity_type(svc_settings.HOST_NQN, array_settings.NVME_OVER_FC_CONNECTIVITY_TYPE,
+                                              svc_settings.MKHOST_FCNVME_PROTOCOL_VALUE)
+        self._test_get_host_connectivity_type(svc_settings.HOST_NQN, array_settings.NVME_OVER_TCP_CONNECTIVITY_TYPE,
+                                              svc_settings.MKHOST_TCPNVME_PROTOCOL_VALUE)
         self._test_get_host_connectivity_type(svc_settings.HOST_WWPN, array_settings.FC_CONNECTIVITY_TYPE)
         self._test_get_host_connectivity_type(svc_settings.HOST_ISCSI_NAME, array_settings.ISCSI_CONNECTIVITY_TYPE)
         self._test_get_host_connectivity_type('some_connectivity_attribute_name', None)
+
+    def test_get_host_connectivity_type_nvme_without_protocol_returns_none(self):
+        self._test_get_host_connectivity_type(svc_settings.HOST_NQN, None)
 
     def test_add_io_group_to_host_success(self):
         self.svc.add_io_group_to_host(common_settings.HOST_NAME, array_settings.DUMMY_MULTIPLE_IO_GROUP_STRING)
@@ -2660,10 +2809,15 @@ class TestArrayMediatorSVC(unittest.TestCase):
         self.svc.client.svctask.chhost.assert_called_once_with(object_id=common_settings.HOST_NAME,
                                                                protocol=SCSI_PROTOCOL)
 
-    def test_change_host_protocol_to_nvme_success(self):
-        self.svc.change_host_protocol(common_settings.HOST_NAME, NVME_PROTOCOL)
+    def test_change_host_protocol_to_fcnvme_success(self):
+        self.svc.change_host_protocol(common_settings.HOST_NAME, FCNVME_PROTOCOL)
         self.svc.client.svctask.chhost.assert_called_once_with(object_id=common_settings.HOST_NAME,
-                                                               protocol=NVME_PROTOCOL)
+                                                               protocol=FCNVME_PROTOCOL)
+
+    def test_change_host_protocol_to_tcpnvme_success(self):
+        self.svc.change_host_protocol(common_settings.HOST_NAME, TCPNVME_PROTOCOL)
+        self.svc.client.svctask.chhost.assert_called_once_with(object_id=common_settings.HOST_NAME,
+                                                               protocol=TCPNVME_PROTOCOL)
 
     def _test_change_host_protocol_chhost_errors(self, client_error, expected_error):
         self._test_mediator_method_client_error(self.svc.change_host_protocol,
@@ -2962,6 +3116,50 @@ class TestArrayMediatorSVC(unittest.TestCase):
 
         self.assertIsNone(self.svc._get_last_sync_time(vg_replication, '3'))
 
+    def _mock_lssystem_time_zone(self, time_zone):
+        self.svc.client.svcinfo.lssystem.return_value = [
+            Munch({svc_settings.LSSYSTEM_LOCATION_ATTR_KEY: svc_settings.REMOTE_LOCATION,
+                   svc_settings.LSSYSTEM_TIME_ZONE_ATTR_KEY: svc_settings.UTC_TIME_ZONE}),
+            Munch({svc_settings.LSSYSTEM_LOCATION_ATTR_KEY: svc_settings.LOCAL_LOCATION,
+                   svc_settings.LSSYSTEM_TIME_ZONE_ATTR_KEY: time_zone})]
+
+    def test_get_last_sync_time_fixed_recovery_point_in_local_system_time_zone_converted_to_utc(self):
+        # the CLI shows fixed_recovery_point in the local system time_zone, not in UTC
+        self._mock_lssystem_time_zone('200 Asia/Calcutta')
+        vg_replication = self._mock_vg_replication(partition_name='SKGPTN0', loc3_fixed_rp='261026214707')
+
+        result = self.svc._get_last_sync_time(vg_replication, '3')
+
+        self.assertEqual(datetime(2026, 10, 26, 16, 17, 7, tzinfo=timezone.utc), result)
+
+    def test_get_last_sync_time_fixed_recovery_point_uses_dst_offset_of_local_system_time_zone(self):
+        self._mock_lssystem_time_zone('134 America/New_York')
+        vg_replication = self._mock_vg_replication(partition_name='SKGPTN0', loc3_fixed_rp='260726120000')
+
+        result = self.svc._get_last_sync_time(vg_replication, '3')
+
+        self.assertEqual(datetime(2026, 7, 26, 16, 0, 0, tzinfo=timezone.utc), result)
+
+    def test_get_last_sync_time_fixed_recovery_point_unresolvable_time_zone_returns_none(self):
+        # Etc/GMT+13 is listed by lstimezones but does not exist in the tz database
+        self._mock_lssystem_time_zone('332 Etc/GMT+13')
+        vg_replication = self._mock_vg_replication(partition_name='SKGPTN0', loc3_fixed_rp='261026214707')
+
+        self.assertIsNone(self.svc._get_last_sync_time(vg_replication, '3'))
+
+    def test_get_last_sync_time_fixed_recovery_point_lssystem_failure_returns_none(self):
+        self.svc.client.svcinfo.lssystem.side_effect = CLIFailureError('Failed')
+        vg_replication = self._mock_vg_replication(partition_name='SKGPTN0', loc3_fixed_rp='261026214707')
+
+        self.assertIsNone(self.svc._get_last_sync_time(vg_replication, '3'))
+
+    def test_get_last_sync_time_running_recovery_point_does_not_get_time_zone(self):
+        vg_replication = self._mock_vg_replication(partition_name='SKGPTN0', loc3_running_rp='60')
+
+        self.svc._get_last_sync_time(vg_replication, '3')
+
+        self.svc.client.svcinfo.lssystem.assert_not_called()
+
     # --- get_last_async_snapshot_info tests ---
     def test_get_last_async_snapshot_info_returns_replication_info(self):
         vg_replication = self._mock_vg_replication(partition_name='', dr_link_status='running', loc2_running_rp='5')
@@ -2982,41 +3180,170 @@ class TestArrayMediatorSVC(unittest.TestCase):
         with self.assertRaises(array_errors.ObjectNotFoundError):
             self.svc.get_last_async_snapshot_info(OBJECT_INTERNAL_ID)
 
-    # --- _demote_ear_replication_volume skip-on-disconnect tests ---
-    def test_demote_ear_replication_volume_skips_when_non_partition_remote_disconnected(self):
+    # --- _demote_ear_replication_volume Ramen EAR tests ---
+    def _prepare_ramen_demote(self, local_dr_replication_mode, dr_link_status, partition_name='',
+                              checkpoint_achieved='yes'):
         self.svc.client.svctask.chvolumereplicationinternals = Mock()
-        vg_replication = self._mock_vg_replication(partition_name='', dr_link_status=DR_LINK_STATUS_DISCONNECTED)
-        self.svc.client.svcinfo.lsvolumegroupreplication.return_value = Mock(
-            as_single_element=vg_replication)
+        vg_replication = self._mock_vg_replication(partition_name=partition_name, dr_link_status=dr_link_status)
+        vg_replication.local_dr_replication_mode = local_dr_replication_mode
+        vg_replication.checkpoint_achieved = checkpoint_achieved
+        self.svc.client.svcinfo.lsvolumegroupreplication.return_value = Mock(as_single_element=vg_replication)
+        self._mock_volume_group_volumes_and_mappings()
+        return vg_replication
 
-        self.svc._demote_ear_replication_volume(REPLICATION_NAME)
+    def _mock_volume_group_volumes_and_mappings(self, mapped_volume_ids=()):
+        vg_volumes = [Munch({'id': '1', 'name': 'vg_volume_1'}), Munch({'id': '2', 'name': 'vg_volume_2'})]
+        mappings = [Munch({'name': 'other_host', 'vdisk_id': '3', 'vdisk_name': 'other_volume'})]
+        mappings += [Munch({'name': 'host_{}'.format(volume_id), 'vdisk_id': volume_id,
+                            'vdisk_name': 'vg_volume_{}'.format(volume_id)}) for volume_id in mapped_volume_ids]
+        self.svc.client.svcinfo.lsvdisk.return_value = Mock(as_list=vg_volumes)
+        self.svc.client.svcinfo.lshostvdiskmap.return_value = mappings
+
+    def _ramen_demote(self, svc=None):
+        (svc or self.svc)._demote_ear_replication_volume(OBJECT_INTERNAL_ID, REPLICATION_NAME, is_ramen_ear=True)
+
+    def _ear_demote_state(self):
+        return array_mediator_svc._ear_demote_states.get((self.svc.endpoint, OBJECT_INTERNAL_ID))
+
+    def _set_ear_demote_state(self, is_achieved, is_checkpoint_created=True):
+        array_mediator_svc._ear_demote_states[(self.svc.endpoint, OBJECT_INTERNAL_ID)] = {
+            'start_time': 0, 'is_checkpoint_created': is_checkpoint_created, 'is_achieved': is_achieved}
+
+    def _assert_ramen_demote_waits(self):
+        self._set_ear_demote_state(is_achieved=False)
+        with self.assertRaises(array_errors.OperationNotReadyError):
+            self._ramen_demote()
+
+        self.svc.client.svctask.chvolumegroupreplication.assert_not_called()
+        self.assertIsNone(self._ear_demote_state())
+
+    def test_demote_ramen_ear_replication_volume_waits_when_non_partition_remote_disconnected(self):
+        self._prepare_ramen_demote('production', DR_LINK_STATUS_DISCONNECTED)
+        self._assert_ramen_demote_waits()
+
+    def test_demote_ramen_ear_replication_volume_waits_when_partition_remote_suspended_missing_connectivity(self):
+        self._prepare_ramen_demote('production', DR_LINK_STATUS_SUSPENDED_MISSING_CONNECTIVITY,
+                                   partition_name='SKGPTN0')
+        self._assert_ramen_demote_waits()
+
+    def test_demote_ramen_ear_replication_volume_waits_when_dr_link_suspended(self):
+        self._prepare_ramen_demote('production', DR_LINK_STATUS_SUSPENDED)
+        self._assert_ramen_demote_waits()
+
+    def test_demote_ramen_ear_replication_volume_waits_when_independent(self):
+        self._prepare_ramen_demote('independent', DR_LINK_STATUS_RUNNING)
+        self._assert_ramen_demote_waits()
+
+    def test_demote_ramen_ear_replication_volume_recovery_is_idempotent_and_clears_state(self):
+        self._prepare_ramen_demote('recovery', DR_LINK_STATUS_RUNNING)
+        self._set_ear_demote_state(is_achieved=True)
+
+        self._ramen_demote()
+
+        self.svc.client.svctask.chvolumegroupreplication.assert_not_called()
+        self.assertIsNone(self._ear_demote_state())
+
+    def test_demote_ramen_ear_replication_volume_waits_when_volume_of_volume_group_is_mapped(self):
+        self._prepare_ramen_demote('production', DR_LINK_STATUS_RUNNING)
+        self._mock_volume_group_volumes_and_mappings(mapped_volume_ids=('2',))
+        self._assert_ramen_demote_waits()
+        self.svc.client.svcinfo.lsvdisk.assert_called_once_with(filtervalue='volume_group_name={}'.format(
+            REPLICATION_NAME), bytes=True)
+
+    def test_demote_ramen_ear_replication_volume_retry_waits_while_checkpoint_is_being_created(self):
+        self._prepare_ramen_demote('production', DR_LINK_STATUS_RUNNING, checkpoint_achieved='yes')
+        self._set_ear_demote_state(is_achieved=False, is_checkpoint_created=False)
+
+        with self.assertRaises(array_errors.OperationNotReadyError):
+            self._ramen_demote()
+
+        self.svc.client.svctask.chvolumegroupreplication.assert_not_called()
+        self.assertFalse(self._ear_demote_state()['is_achieved'])
+
+    def test_demote_ramen_ear_replication_volume_retry_checkpoint_achieved(self):
+        self._prepare_ramen_demote('production', DR_LINK_STATUS_RUNNING)
+        self._set_ear_demote_state(is_achieved=False)
+
+        self._ramen_demote()
+
+        self.svc.client.svctask.chvolumegroupreplication.assert_not_called()
+        self.assertTrue(self._ear_demote_state()['is_achieved'])
+
+    def test_demote_ramen_ear_replication_volume_after_achieved_does_not_create_new_checkpoint(self):
+        vg_replication = self._prepare_ramen_demote('production', DR_LINK_STATUS_RUNNING)
+        self._ramen_demote()
+        self.svc.client.svctask.chvolumegroupreplication.reset_mock()
+        vg_replication.checkpoint_achieved = 'no'
+
+        self._ramen_demote()
+
+        self.svc.client.svctask.chvolumegroupreplication.assert_not_called()
+        self.assertTrue(self._ear_demote_state()['is_achieved'])
+
+    def test_demote_ramen_ear_replication_volume_state_shared_between_connections(self):
+        self._prepare_ramen_demote('production', DR_LINK_STATUS_RUNNING, checkpoint_achieved='no')
+        with self.assertRaises(array_errors.OperationNotReadyError):
+            self._ramen_demote()
+        with patch("controllers.array_action.array_mediator_svc.SVCArrayMediator._connect"):
+            other_svc = SVCArrayMediator(common_settings.SECRET_USERNAME_VALUE,
+                                         common_settings.SECRET_PASSWORD_VALUE, self.endpoint)
+        other_svc.client = self.svc.client
+        self.svc.client.svctask.chvolumegroupreplication.reset_mock()
+
+        with self.assertRaises(array_errors.OperationNotReadyError):
+            self._ramen_demote(other_svc)
 
         self.svc.client.svctask.chvolumegroupreplication.assert_not_called()
 
-    def test_demote_ear_replication_volume_skips_when_partition_remote_suspended_missing_connectivity(self):
-        self.svc.client.svctask.chvolumereplicationinternals = Mock()
-        vg_replication = self._mock_vg_replication(partition_name='SKGPTN0',
-                                                   dr_link_status=DR_LINK_STATUS_SUSPENDED_MISSING_CONNECTIVITY)
-        self.svc.client.svcinfo.lsvolumegroupreplication.return_value = Mock(
-            as_single_element=vg_replication)
+    def test_promote_ear_replication_volume_clears_demote_state(self):
+        self._prepare_ramen_demote('production', DR_LINK_STATUS_RUNNING)
+        self._set_ear_demote_state(is_achieved=True)
 
-        self.svc._demote_ear_replication_volume(REPLICATION_NAME)
+        self.svc._promote_ear_replication_volume(OBJECT_INTERNAL_ID, replication_policy=REPLICATION_NAME)
 
-        self.svc.client.svctask.chvolumegroupreplication.assert_not_called()
+        self.assertIsNone(self._ear_demote_state())
 
     # --- get_replication_destination_info tests ---
-
-    def _mock_dr_mediator(self, vdisk_uid=common_settings.DESTINATION_VOLUME_UID):
-        dest_cli_volume = self._get_cli_volume(in_volume_group=True, vdisk_uid=vdisk_uid)
-        dr_mediator = Mock()
-        dr_mediator._get_cli_volume.return_value = dest_cli_volume
-        dr_mediator._generate_thin_volume_response.return_value = self.svc._generate_thin_volume_response(
-            dest_cli_volume)
-        return dr_mediator
 
     def _mock_lsvolumegroupreplication(self, vg_replication=None):
         self.svc.client.svcinfo.lsvolumegroupreplication.return_value = Mock(
             as_single_element=vg_replication)
+
+    def _prepare_mocks_for_is_volume_in_replicated_volume_group(self, in_volume_group=True,
+                                                                replication_policy_name='policy'):
+        self.svc.client.svctask.chvolumereplicationinternals = Mock()
+        cli_volume = self._get_cli_volume(in_volume_group=in_volume_group)
+        self.svc.client.svcinfo.lsvdisk.return_value = self._mock_cli_object(cli_volume)
+        self._mock_lsvolumegroupreplication(Munch(replication_policy_name=replication_policy_name))
+
+    def test_is_volume_in_replicated_volume_group_true(self):
+        self._prepare_mocks_for_is_volume_in_replicated_volume_group()
+
+        self.assertTrue(self.svc.is_volume_in_replicated_volume_group(common_settings.VOLUME_UID))
+        self.svc.client.svcinfo.lsvolumegroupreplication.assert_called_once_with(
+            object_id=common_settings.VOLUME_GROUP_NAME)
+
+    def test_is_volume_in_replicated_volume_group_false_when_no_replication_policy(self):
+        self._prepare_mocks_for_is_volume_in_replicated_volume_group(replication_policy_name='')
+
+        self.assertFalse(self.svc.is_volume_in_replicated_volume_group(common_settings.VOLUME_UID))
+
+    def test_is_volume_in_replicated_volume_group_false_when_not_in_volume_group(self):
+        self._prepare_mocks_for_is_volume_in_replicated_volume_group(in_volume_group=False)
+
+        self.assertFalse(self.svc.is_volume_in_replicated_volume_group(common_settings.VOLUME_UID))
+        self.svc.client.svcinfo.lsvolumegroupreplication.assert_not_called()
+
+    def test_is_volume_in_replicated_volume_group_false_when_volume_not_found(self):
+        self.svc.client.svctask.chvolumereplicationinternals = Mock()
+        self.svc.client.svcinfo.lsvdisk.return_value = self._mock_cli_object(None)
+
+        self.assertFalse(self.svc.is_volume_in_replicated_volume_group(common_settings.VOLUME_UID))
+        self.svc.client.svcinfo.lsvolumegroupreplication.assert_not_called()
+
+    def test_is_volume_in_replicated_volume_group_false_when_ear_not_supported(self):
+        self.assertFalse(self.svc.is_volume_in_replicated_volume_group(common_settings.VOLUME_UID))
+        self.svc.client.svcinfo.lsvdisk.assert_not_called()
 
     def test_get_replication_destination_info_without_internal_id_resolves_from_uid(self):
         cli_volume = self._get_cli_volume(
@@ -3080,58 +3407,10 @@ class TestArrayMediatorSVC(unittest.TestCase):
         self.assertIsNone(result)
         self.svc.client.svcinfo.lsvolumegroupreplication.assert_called_once()
 
-    def test_get_replication_destination_info_fallback_returns_destination_handle(self):
-        cli_volume = self._get_cli_volume(in_volume_group=True, remote_volume_uid_supported=False)
-        self.svc.client.svcinfo.lsvdisk.return_value = self._mock_cli_object(cli_volume)
-
-        result = self.svc.get_replication_destination_info(
-            OBJECT_INTERNAL_ID, common_settings.VOLUME_UID, dr_mediator=self._mock_dr_mediator())
-
-        self.assertIsNotNone(result)
-        self.assertIn(common_settings.DESTINATION_VOLUME_UID, result)
-        self.assertNotIn(common_settings.VOLUME_UID, result)
-
-    def test_get_replication_destination_info_fallback_destination_not_available_returns_none(self):
-        cli_volume = self._get_cli_volume(in_volume_group=True, remote_volume_uid_supported=False)
-        self.svc.client.svcinfo.lsvdisk.return_value = self._mock_cli_object(cli_volume)
-        dr_mediator = Mock()
-        dr_mediator._get_cli_volume.return_value = None
-
-        result = self.svc.get_replication_destination_info(
-            OBJECT_INTERNAL_ID, common_settings.VOLUME_UID, dr_mediator=dr_mediator)
-
-        self.assertIsNone(result)
-
-    def test_get_replication_destination_info_no_dr_mediator_and_field_unsupported_raises(self):
+    def test_get_replication_destination_info_field_unsupported_raises(self):
         cli_volume = self._get_cli_volume(in_volume_group=True, remote_volume_uid_supported=False)
         self.svc.client.svcinfo.lsvdisk.return_value = self._mock_cli_object(cli_volume)
 
         with self.assertRaises(array_errors.ReplicationDestinationInfoNotSupportedError):
-            self.svc.get_replication_destination_info(
-                OBJECT_INTERNAL_ID, common_settings.VOLUME_UID, dr_mediator=None)
-
-    def test_get_replication_destination_info_force_dr_mediator_uses_remote_even_if_supported(self):
-        cli_volume = self._get_cli_volume(
-            in_volume_group=True,
-            remote_volume_uid=common_settings.DUMMY_REMOTE_VOLUME_UID,
-            remote_internal_id=common_settings.DUMMY_REMOTE_INTERNAL_ID)
-        self.svc.client.svcinfo.lsvdisk.return_value = self._mock_cli_object(cli_volume)
-
-        result = self.svc.get_replication_destination_info(
-            OBJECT_INTERNAL_ID, common_settings.VOLUME_UID,
-            dr_mediator=self._mock_dr_mediator(), force_dr_mediator=True)
-
-        self.assertIsNotNone(result)
-        self.assertIn(common_settings.DESTINATION_VOLUME_UID, result)
+            self.svc.get_replication_destination_info(OBJECT_INTERNAL_ID, common_settings.VOLUME_UID)
         self.svc.client.svcinfo.lsvolumegroupreplication.assert_not_called()
-
-    def test_get_replication_destination_info_force_dr_mediator_no_dr_mediator_raises(self):
-        cli_volume = self._get_cli_volume(
-            in_volume_group=True,
-            remote_volume_uid=common_settings.DUMMY_REMOTE_VOLUME_UID,
-            remote_internal_id=common_settings.DUMMY_REMOTE_INTERNAL_ID)
-        self.svc.client.svcinfo.lsvdisk.return_value = self._mock_cli_object(cli_volume)
-
-        with self.assertRaises(array_errors.ReplicationDestinationInfoNotSupportedError):
-            self.svc.get_replication_destination_info(
-                OBJECT_INTERNAL_ID, common_settings.VOLUME_UID, dr_mediator=None, force_dr_mediator=True)
