@@ -45,7 +45,14 @@ const (
 )
 
 var ConfigYaml = driver.ConfigFile{
-	Controller: driver.Controller{Publish_context_separator: ","},
+	Controller: driver.Controller{
+		Publish_context_lun_parameter:          "PUBLISH_CONTEXT_LUN",
+		Publish_context_connectivity_parameter: "PUBLISH_CONTEXT_CONNECTIVITY",
+		Publish_context_separator:              ",",
+		Publish_context_array_iqn:              "PUBLISH_CONTEXT_ARRAY_IQN",
+		Publish_context_fc_initiators:          "PUBLISH_CONTEXT_ARRAY_FC_INITIATORS",
+		Publish_context_nvme_initiators:        "PUBLISH_CONTEXT_ARRAY_NVME_INITIATORS",
+	},
 	Parameters: driver.Parameters{
 		Object_id_info: driver.Object_id_info{Delimiter: ":", Ids_delimiter: ";"},
 	},

@@ -15,6 +15,7 @@
  */
 
 package device_connectivity
+
 import (
 	"context"
 	"strings"
