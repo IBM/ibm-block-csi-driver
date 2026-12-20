@@ -448,9 +448,10 @@ class SVCArrayMediator(ArrayMediatorAbstract, VolumeGroupInterface):
                                                 partition_name)
 
     def _generate_snapshot_response_from_cli_snapshot(self, cli_snapshot, source_cli_volume):
+        # The snapshot name is used as the snapshot uid, so that a reused internal snapshot id can be detected
         return self._generate_snapshot_response(source_cli_volume.capacity, cli_snapshot.snapshot_name,
-                                                source_cli_volume.vdisk_UID, cli_snapshot.snapshot_id, '',
-                                                None)
+                                                source_cli_volume.vdisk_UID, cli_snapshot.snapshot_id,
+                                                cli_snapshot.snapshot_name, None)
 
     def _generate_snapshot_response(self, capacity, name, source_id, internal_id, vdisk_uid='', partition_name=None):
         return Snapshot(
@@ -1280,6 +1281,14 @@ class SVCArrayMediator(ArrayMediatorAbstract, VolumeGroupInterface):
                 raise array_errors.ObjectNotFoundError(internal_snapshot_id)
             raise ex
 
+    def _is_cli_snapshot_name_matching(self, internal_snapshot_id, snapshot_name):
+        # The internal snapshot id may have been reused by a newer snapshot after the requested one was deleted
+        cli_snapshot = self._get_cli_snapshot_by_id(internal_snapshot_id) if internal_snapshot_id else None
+        if cli_snapshot and cli_snapshot.snapshot_name != snapshot_name:
+            logger.warning("Snapshot with internal id {} is named {}, expected {}".format(
+                internal_snapshot_id, cli_snapshot.snapshot_name, snapshot_name))
+        return bool(cli_snapshot) and cli_snapshot.snapshot_name == snapshot_name
+
     @register_csi_plugin()
     def delete_snapshot(self, snapshot_id, internal_snapshot_id, partition_name=None):
         logger.info("Deleting snapshot with id : {0}".format(snapshot_id))
@@ -1289,7 +1298,8 @@ class SVCArrayMediator(ArrayMediatorAbstract, VolumeGroupInterface):
             if vol_partition != partition_name:
                 raise array_errors.InvalidArgumentError("volume group not part of partition")
             self._delete_volume(snapshot_id, is_partition=True)
-        elif self._is_addsnapshot_supported() and not snapshot_id:
+        elif self._is_addsnapshot_supported() and (
+                not snapshot_id or self._is_cli_snapshot_name_matching(internal_snapshot_id, snapshot_id)):
             self._rmsnapshot(internal_snapshot_id)
         else:
             self._delete_volume(snapshot_id, is_snapshot=True, is_partition=False)

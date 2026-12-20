@@ -1390,7 +1390,7 @@ class TestArrayMediatorSVC(unittest.TestCase):
                                                                     pool=pool)
         self.svc.client.svcinfo.lsvolumesnapshot.assert_called_once_with(object_id=0)
         self.assertEqual(ARRAY_TYPE_SVC, snapshot.array_type)
-        self.assertEqual("", snapshot.id)
+        self.assertEqual(common_settings.SNAPSHOT_NAME, snapshot.id)
         self.assertEqual(common_settings.INTERNAL_VOLUME_ID, snapshot.internal_id)
 
     def test_create_snapshot_addsnapshot_success(self):
@@ -1515,6 +1515,30 @@ class TestArrayMediatorSVC(unittest.TestCase):
 
     def _prepare_mocks_for_delete_snapshot_addsnapshot(self):
         self.svc.client.svctask.addsnapshot = Mock()
+
+    def test_delete_snapshot_virtual_snapshot_with_matching_name_success(self):
+        self._prepare_mocks_for_delete_snapshot_addsnapshot()
+        self._prepare_mocks_for_lsvolumesnapshot()
+        self.svc.delete_snapshot(common_settings.SNAPSHOT_NAME, common_settings.INTERNAL_SNAPSHOT_ID)
+        self.svc.client.svcinfo.lsvolumesnapshot.assert_called_once_with(object_id=common_settings.INTERNAL_SNAPSHOT_ID)
+        self.svc.client.svctask.rmsnapshot.assert_called_once_with(snapshotid=common_settings.INTERNAL_SNAPSHOT_ID)
+
+    def test_delete_snapshot_virtual_snapshot_internal_id_reused_not_deleted(self):
+        self._prepare_mocks_for_delete_snapshot_addsnapshot()
+        self._prepare_mocks_for_lsvolumesnapshot()
+        self.svc.client.svcinfo.lsvdisk.return_value = Mock(as_single_element=None)
+        with self.assertRaises(array_errors.ObjectNotFoundError):
+            self.svc.delete_snapshot("deleted_snapshot_name", common_settings.INTERNAL_SNAPSHOT_ID)
+        self.svc.client.svctask.rmsnapshot.assert_not_called()
+
+    def test_delete_snapshot_virtual_snapshot_already_deleted_not_found(self):
+        self._prepare_mocks_for_delete_snapshot_addsnapshot()
+        self.svc.client.svcinfo.lsvolumesnapshot = Mock()
+        self.svc.client.svcinfo.lsvolumesnapshot.return_value = Mock(as_single_element=None)
+        self.svc.client.svcinfo.lsvdisk.return_value = Mock(as_single_element=None)
+        with self.assertRaises(array_errors.ObjectNotFoundError):
+            self.svc.delete_snapshot(common_settings.SNAPSHOT_NAME, common_settings.INTERNAL_SNAPSHOT_ID)
+        self.svc.client.svctask.rmsnapshot.assert_not_called()
 
     def _test_delete_snapshot_rmsnapshot_cli_failure_error(self, error_message_id, expected_error):
         self._test_mediator_method_client_cli_failure_error(self.svc.delete_snapshot,
