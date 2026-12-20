@@ -765,6 +765,25 @@ class TestCreateVolume(BaseControllerSetUp, CommonControllerTest):
         self.servicer.CreateVolume(self.request, self.context)
         self.assertEqual(self.context.code, grpc.StatusCode.INVALID_ARGUMENT)
 
+    def _prepare_virt_snapshot_source(self, snapshot_name_in_array):
+        self._enable_virt_snap_func()
+        self._prepare_mocks_for_copy_from_source()
+        self.request.volume_content_source = self._get_source_snapshot("5;{}".format(SNAPSHOT_NAME))
+        self.mediator.get_object_by_id.return_value = utils.get_mock_mediator_response_snapshot(
+            name=snapshot_name_in_array, snapshot_id=snapshot_name_in_array)
+
+    def test_create_volume_from_virt_snapshot_looks_up_by_internal_id_success(self):
+        self._prepare_virt_snapshot_source(SNAPSHOT_NAME)
+        self.servicer.CreateVolume(self.request, self.context)
+        self.assertEqual(self.context.code, grpc.StatusCode.OK)
+        self.mediator.get_object_by_id.assert_any_call("5", servers_settings.SNAPSHOT_TYPE_NAME, True)
+
+    def test_create_volume_from_virt_snapshot_internal_id_reused_not_found(self):
+        self._prepare_virt_snapshot_source("other_snapshot_name")
+        self.servicer.CreateVolume(self.request, self.context)
+        self.assertEqual(self.context.code, grpc.StatusCode.NOT_FOUND)
+        self.mediator.create_volume.assert_not_called()
+
     def test_create_volume_idempotent_with_size_not_matched(self):
         self.mediator.get_volume = Mock()
         self.mediator.get_volume.return_value = utils.get_mock_mediator_response_volume(9, VOLUME_NAME, VOLUME_UID,
