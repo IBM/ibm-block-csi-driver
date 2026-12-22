@@ -77,10 +77,20 @@ class CSIControllerServicer(csi_pb2_grpc.ControllerServicer):
                 use_snap_object = bool(volume_parameters.virt_snap_func and not array_connection_info.partition_name)
                 no_flash_copy = bool(volume_parameters.virt_snap_func or array_connection_info.partition_name)
 
+                # A virtual snapshot is looked up by its internal id, its uid is the snapshot name
+                is_virt_snapshot_source = bool(use_snap_object and source_ids.internal_id
+                                               and source_type == servers_settings.SNAPSHOT_TYPE_NAME)
+                if is_virt_snapshot_source:
+                    source_id = source_ids.internal_id
+
                 if no_flash_copy and source_id:
                     # Partitions - check that the source is in the partition
                     # virt_snap_func - check the validity of the source snapshot
                     source_object = array_mediator.get_object_by_id(source_id, source_type, use_snap_object)
+                    if source_object and is_virt_snapshot_source and source_ids.uid \
+                            and source_object.name != source_ids.uid:
+                        # The internal id was reused by another snapshot
+                        source_object = None
                     if not source_object:
                         return handle_exception("source {}: {} not found".format(source_type, source_id), context,
                                                 grpc.StatusCode.NOT_FOUND, csi_pb2.CreateVolumeResponse)
