@@ -6,8 +6,8 @@ from controllers.array_action.array_action_types import ObjectIds, VolumeGroupId
 @dataclass
 class ArrayConnectionInfo:
     array_addresses: list
-    user: str
-    password: str
+    user: str = field(repr=False)
+    password: str = field(repr=False)
     system_id: str = None
     partition_name: str = None
     partition_vg: str = None
