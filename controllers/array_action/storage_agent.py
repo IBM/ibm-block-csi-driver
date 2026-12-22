@@ -69,13 +69,13 @@ def detect_array_type(endpoints):
     raise FailedToFindStorageSystemType(endpoints)
 
 
-def _socket_connect_test(host, port, timeout=30):
+def _socket_connect_test(host, port, timeout=1):
     """
     function to test socket connection to host:port.
 
     :param host: ip address or host name
     :param port: port
-    :param timeout: connection timeout (default increased to 30s)
+    :param timeout: connection timeout
 
     :return:  0 - on successful connection
              -1 - on any exception, or specific connection errors with that error number
