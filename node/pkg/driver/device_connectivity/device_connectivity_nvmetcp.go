@@ -45,6 +45,9 @@ func NewOsDeviceConnectivityNvmeOTcp(executer executer.ExecuterInterface, KeyedG
 }
 
 // EnsureLogin performs NVMe-oF over TCP discovery and connect for each target IP endpoint.
+// Each target IP is one path. Connects every target IP that is not live yet, so the number of
+// paths is set by the IPs in the host's portset. Logs error if 0 paths result,
+// warning if not all target IPs are live.
 func (r *OsDeviceConnectivityNvmeOTcp) EnsureLogin(ctx context.Context, ipsByArrayInitiator map[string][]string) {
 	if len(ipsByArrayInitiator) == 0 {
 		logger.Warningf("NVMe-oTCP EnsureLogin: no array target IPs in publish context, skipping")
@@ -57,6 +60,9 @@ func (r *OsDeviceConnectivityNvmeOTcp) EnsureLogin(ctx context.Context, ipsByArr
 		return
 	}
 
+	requiredPaths := len(targetIPs)
+	logger.Debugf("NVMe-oTCP EnsureLogin: array target IPs: %v, required live paths: %d", targetIPs, requiredPaths)
+
 	liveTraddrs := r.getLiveTraddrs()
 	logger.Debugf("NVMe-oTCP EnsureLogin: live target addresses: %v", liveTraddrs)
 
@@ -66,20 +72,14 @@ func (r *OsDeviceConnectivityNvmeOTcp) EnsureLogin(ctx context.Context, ipsByArr
 			currentPaths++
 		}
 	}
-	logger.Infof("NVMe-oTCP EnsureLogin: current live paths=%d target=%d", currentPaths, nvmeTargetPathCount)
+	logger.Infof("NVMe-oTCP EnsureLogin: current live paths=%d required=%d", currentPaths, requiredPaths)
 
-	if currentPaths >= nvmeTargetPathCount {
-		logger.Infof("NVMe-oTCP EnsureLogin: already at target path count (%d), skipping connect", nvmeTargetPathCount)
+	if currentPaths >= requiredPaths {
+		logger.Infof("NVMe-oTCP EnsureLogin: already at required path count (%d), skipping connect", requiredPaths)
 		return
 	}
 
-	connectedPaths := currentPaths
 	for _, targetIP := range targetIPs {
-		if connectedPaths >= nvmeTargetPathCount {
-			logger.Infof("NVMe-oTCP EnsureLogin: reached target path count (%d), stopping", nvmeTargetPathCount)
-			break
-		}
-
 		if liveTraddrs[targetIP] {
 			logger.Debugf("NVMe-oTCP EnsureLogin: path already live for target IP %s, skipping", targetIP)
 			continue
@@ -96,11 +96,10 @@ func (r *OsDeviceConnectivityNvmeOTcp) EnsureLogin(ctx context.Context, ipsByArr
 		}
 
 		logger.Infof("NVMe-oTCP EnsureLogin: connecting NQN=%s targetIP=%s port=%s", subNqn, targetIP, defaultNvmeTcpPort)
-		if r.nvmeConnect(ctx, targetIP, defaultNvmeTcpPort, subNqn) {
-			connectedPaths++
-		}
+		r.nvmeConnect(ctx, targetIP, defaultNvmeTcpPort, subNqn)
 	}
 
+	// Re-read to get kernel-confirmed final count (nvmeConnect may have failed silently).
 	finalLiveTraddrs := r.getLiveTraddrs()
 	finalPathCount := 0
 	for _, ip := range targetIPs {
@@ -108,16 +107,16 @@ func (r *OsDeviceConnectivityNvmeOTcp) EnsureLogin(ctx context.Context, ipsByArr
 			finalPathCount++
 		}
 	}
-	logger.Infof("NVMe-oTCP EnsureLogin: final live paths=%d target=%d", finalPathCount, nvmeTargetPathCount)
+	logger.Infof("NVMe-oTCP EnsureLogin: final live paths=%d required=%d", finalPathCount, requiredPaths)
 
 	if finalPathCount == 0 {
 		logger.Errorf("NVMe-oTCP EnsureLogin: 0 live paths after all connect attempts — check network connectivity and array port configuration. NodeStageVolume will fail.")
 		return
 	}
 
-	if finalPathCount < nvmeTargetPathCount {
-		logger.Warningf("NVMe-oTCP EnsureLogin: below target path count: final=%d target=%d, continuing with reduced redundancy",
-			finalPathCount, nvmeTargetPathCount)
+	if finalPathCount < requiredPaths {
+		logger.Warningf("NVMe-oTCP EnsureLogin: below required path count: final=%d required=%d, continuing with reduced redundancy",
+			finalPathCount, requiredPaths)
 	}
 }
 
