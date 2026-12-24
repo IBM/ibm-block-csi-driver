@@ -18,6 +18,7 @@ package device_connectivity
 
 import (
 	"context"
+	"path/filepath"
 	"strings"
 
 	"github.com/ibm/ibm-block-csi-driver/node/logger"
@@ -209,8 +210,64 @@ func (r *OsDeviceConnectivityNvmeOTcp) nvmeConnect(ctx context.Context, targetIP
 	return err == nil
 }
 
-func (r OsDeviceConnectivityNvmeOTcp) RescanDevices(_ context.Context, _ int, _ []string) error {
+// RescanDevices rescans the namespaces of every live NVMe-oTCP controller connected to one of the
+// array target IPs. The storage does not remove unmapped namespaces from the host, so the scan
+// both discovers newly mapped namespaces and removes the stale ones (kernel nvme_scan_work).
+// Works for native NVMe multipath and for DM-multipath over NVMe, since both use the same controllers.
+func (r OsDeviceConnectivityNvmeOTcp) RescanDevices(_ context.Context, _ int, arrayInitiators []string) error {
+	arrayTargetIPs := make(map[string]bool, len(arrayInitiators))
+	for _, arrayInitiator := range arrayInitiators {
+		arrayTargetIPs[strings.TrimSpace(arrayInitiator)] = true
+	}
+	logger.Debugf("NVMe-oTCP RescanDevices: array target IPs %v", arrayInitiators)
+
+	ctrlPaths, err := r.Executer.FilepathGlob(nvmeCtrlSysfsGlob)
+	if err != nil {
+		logger.Warningf("NVMe-oTCP RescanDevices: glob %s failed: %v", nvmeCtrlSysfsGlob, err)
+		return nil
+	}
+	logger.Debugf("NVMe-oTCP RescanDevices: found controllers %v", ctrlPaths)
+
+	rescannedCtrls := []string{}
+	for _, ctrlPath := range ctrlPaths {
+		if !r.isLiveTcpCtrlToArray(ctrlPath, arrayTargetIPs) {
+			continue
+		}
+		ctrlDevice := filepath.Join(DevPath, filepath.Base(ctrlPath))
+
+		logger.Debugf("NVMe-oTCP RescanDevices: rescanning controller %s", ctrlDevice)
+		if err := rescanNvmeController(ctrlPath, ctrlDevice); err != nil {
+			logger.Warningf("NVMe-oTCP RescanDevices: rescan %s failed: %v", ctrlDevice, err)
+			continue
+		}
+		rescannedCtrls = append(rescannedCtrls, ctrlDevice)
+	}
+	logger.Infof("NVMe-oTCP RescanDevices: rescanned controllers %v of array target IPs %v", rescannedCtrls, arrayInitiators)
 	return nil
+}
+
+// isLiveTcpCtrlToArray checks in sysfs that the controller uses TCP transport, is live,
+// and its traddr is one of the array target IPs.
+// e.g. address: "traddr=9.71.253.97,trsvcid=4420,src_addr=9.71.253.106"
+func (r OsDeviceConnectivityNvmeOTcp) isLiveTcpCtrlToArray(ctrlPath string, arrayTargetIPs map[string]bool) bool {
+	transport, err := r.Executer.IoutilReadFile(filepath.Join(ctrlPath, "transport"))
+	if err != nil || strings.TrimSpace(string(transport)) != nvmeTransportTCP {
+		return false
+	}
+	state, err := r.Executer.IoutilReadFile(filepath.Join(ctrlPath, "state"))
+	if err != nil || strings.TrimSpace(string(state)) != nvmeCtrlStateLive {
+		logger.Debugf("NVMe-oTCP isLiveTcpCtrlToArray: controller %s is not live, skipping", ctrlPath)
+		return false
+	}
+	address, err := r.Executer.IoutilReadFile(filepath.Join(ctrlPath, "address"))
+	if err != nil {
+		logger.Debugf("NVMe-oTCP isLiveTcpCtrlToArray: cannot read address of controller %s: %v", ctrlPath, err)
+		return false
+	}
+	traddr := extractNvmeField(strings.TrimSpace(string(address)), "traddr=")
+	isArrayCtrl := arrayTargetIPs[traddr]
+	logger.Debugf("NVMe-oTCP isLiveTcpCtrlToArray: controller %s traddr=%s is array target: %v", ctrlPath, traddr, isArrayCtrl)
+	return isArrayCtrl
 }
 
 func (r OsDeviceConnectivityNvmeOTcp) GetMpathDevice(ctx context.Context, volumeId string) (string, error) {
