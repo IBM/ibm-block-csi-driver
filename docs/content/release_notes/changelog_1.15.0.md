@@ -1,7 +1,7 @@
 
 {{site.data.keyword.attribute-definition-list}}
 
-# 1.15.0 (TODO-Month 2026)
+# 1.15.0 (December 2026)
 
 As of this document's publication date, the IBM Power® and zLinux® architectures are not supported for this release.{: restriction}
 
