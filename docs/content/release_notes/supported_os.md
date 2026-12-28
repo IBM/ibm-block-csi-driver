@@ -16,9 +16,9 @@ The following table lists supported operating systems for deployment of the IBM�
 
 The following table lists supported operating systems for deployment of the IBM® block storage CSI driver on Red Hat OpenShift® orchestration platforms:
 
-| Operating system                                     |Architecture           |
-|------------------------------------------------------|-----------------------|
-| Red Hat Enterprise Linux CoreOS® (RHCOS) 4.19-4.22   |x86, IBM Z®, IBM Power®|
+| Operating system                                          |Architecture           |
+|-----------------------------------------------------------|-----------------------|
+| Red Hat Enterprise Linux CoreOS® (RHCOS) 4.20-4.22, 5.0   |x86, IBM Z®, IBM Power®|
 
 IBM Power® architecture is only supported with IBM Storage Virtualize® family storage systems.{: restriction}
 

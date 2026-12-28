@@ -50,7 +50,6 @@ For other policy-based replication limitations with your storage system, see the
 ## Snapshot function limitations
 
 - Snapshot function is only supported for use with IBM Storage Virtualize® family storage system versions 8.5.1 or higher. For more information, see **Product overview** > **Technical overview** > **Volume groups** > **Snapshot function** within your IBM Storage Virtualize product documentation on [IBM Documentation](https://www.ibm.com/docs).
-- In very rare cases, due to a race condition, a different snapshot than intended may be mistakenly deleted during a snapshot deletion. This occurs as no snapshot unique ID (UID) is present on the storage side.
 - Both source and target PVCs (in a source PVC to snapshot to target PVC scenario) must have the same space efficiency set within their storage classes. If the space efficiency is set differently, the target PVC creation fails.
 - A PVC target must have the same volume size as the source volume.
 - A snapshot that uses the Snapshot function cannot be created with space efficiency set. If the VolumeSnapshotClass has the `SpaceEfficiency` parameter set along with the snapshot flag (`virt_snap_func`) enabled in the StorageClass, the snapshot creation fails. This restriction doesn't apply to Partitions.
@@ -65,6 +64,8 @@ FlashCopy mapping (`fcmap`) and Snapshot function cannot be used together on the
 The `virt_snap_func` parameter is configured in the StorageClass. When creating a snapshot, the driver automatically retrieves the value from the source volume's StorageClass.{: tip}
 
 Check your IBM Storage Virtualize® product documentation on [IBM Documentation](https://www.ibm.com/docs) if your product supports the Snapshot function prior to enabling with the `virt_snap_func` parameter.{: important}
+
+- Snapshot created using CSI version 1.15.0 and up can't be deleted using older CSI versions (<1.15.0). If CSI version is downgraded, the snapshots will have to be deleted manually from the storage system.
 
 ## Volume clone limitations
 
@@ -108,6 +109,7 @@ When using volume replication on volumes that were created with a driver version
  2. Delete the relevant PersistentVolumes.
  3. Import the volumes, by using the latest import procedure (version 1.7.0 or later) (see [Importing an existing volume](../configuration/importing_existing_volume.md)).
     For more information, see the [Change the Reclaim Policy of a PersistentVolume](https://kubernetes.io/docs/tasks/administer-cluster/change-pv-reclaim-policy/) information in the Kubernetes documentation.
+
 
 ## Volume snapshot limitations
 

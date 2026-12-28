@@ -3,8 +3,14 @@
 # What's new in 1.15.0
 
 IBM® block storage CSI driver 1.15.0 adds support for:
+-- Extended support to RedHat OpenShift® 5.0
+-- Extended support to Kubernetes 1.38
+-- FIPS mode support
+-- Flashsystem grid support
+-- Support of NVMe over TCP hosts
+-- Enhanced scalibility of CSI driver
 
-**General availability date:** TBD 2026
+**General availability date:** December 2026
 
 ## Miscellaneous resolved issues
 
