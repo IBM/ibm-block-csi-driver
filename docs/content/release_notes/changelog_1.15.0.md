@@ -14,4 +14,4 @@ IBM® block storage CSI driver version 1.15.0 resolved the following issues:
 |Ticket ID|Severity|Description|
 |---------|--------|-----------|
 |**CSI-6449**|Medium|Snapshot was identified by id and not by unique name|
-|**CSI-6006**|Medium|Enhancement: Improve CSI handling of lower OS layers|
+|**CSI-6006**|High|Enhancement: Improve CSI handling of lower OS layers|

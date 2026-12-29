@@ -65,7 +65,7 @@ The `virt_snap_func` parameter is configured in the StorageClass. When creating 
 
 Check your IBM Storage Virtualize® product documentation on [IBM Documentation](https://www.ibm.com/docs) if your product supports the Snapshot function prior to enabling with the `virt_snap_func` parameter.{: important}
 
-- Snapshot created using CSI version 1.15.0 and up can't be deleted using older CSI versions (<1.15.0). If CSI version is downgraded, the snapshots will have to be deleted manually from the storage system.
+- Snapshot created using CSI version 1.15.0 and up can't be deleted using older CSI versions (<1.15.0). If CSI version is downgraded, the snapshots will have to be deleted manually from the storage system by the user.
 
 ## Volume clone limitations
 

@@ -25,6 +25,6 @@
 | Call Home                              | 1.12.2             | Sends diagnostic data to IBM for proactive support and issue resolution                         |
 | PBHA (Policy-based High Availability) over host FC connectivity | 1.13.0             | Extends replication policies to automate high availability                                      |
 | PBHA (Policy-based High Availability) over host iSCSI connectivity | 1.13.1| Extends replication policies to automate high availability|
-| NVMe+TCP support                      | 1.15.0              | Automatically defines hosts for NVMe over TCP environments |
+| NVMe+TCP support                      | 1.15.0              | Support NVMe over TCP host connectivity, including automated defintion |
 |FIPS mode OCP support                  | 1.15.0              | CSI supported on FIPS enabled OCP clusters |
-|Flashsystem Grid support               | 1.15.0              | Support for Flashsystem Grid topology |
+|FlashSystem Grid support               | 1.15.0              | Support for FlashSystem Grid topology |
