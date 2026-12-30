@@ -9,6 +9,7 @@ parameters:
   SpaceEfficiency: thin              # Optional. Use to create the snapshot with a different space efficiency than the source.
   snapshot_name_prefix: demo-prefix  # Optional.
   virt_snap_func: "false"            # Optional. Values true/false. The default is false.
+  retention_minutes: "1440"          # Optional. Minutes the snapshot cannot be deleted on the storage system. Requires virt_snap_func "true" in the StorageClass.
 
   csi.storage.k8s.io/snapshotter-secret-name: demo-secret
   csi.storage.k8s.io/snapshotter-secret-namespace: default

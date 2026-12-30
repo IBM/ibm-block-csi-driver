@@ -7,6 +7,7 @@ import controllers.servers.utils as utils
 from controllers.array_action.storage_agent import get_agent, detect_array_type
 from controllers.array_action.utils import convert_scsi_id_to_nguid, convert_nguid_to_scsi_id
 from controllers.common.csi_logger import get_stdout_logger
+from controllers.servers.csi.anomaly_detection import get_volume_group_anomaly_state
 from controllers.servers.csi.decorators import csi_method
 from controllers.servers.csi.exception_handler import handle_exception, \
     build_error_response
@@ -162,6 +163,37 @@ class VolumeGroupControllerServicer(volumegroup_pb2_grpc.ControllerServicer):
 
             response = utils.generate_csi_modify_volume_group_response(volume_group)
             return response
+
+    @csi_method(error_response_type=volumegroup_pb2.ControllerGetVolumeGroupResponse,
+                lock_request_attribute="volume_group_id")
+    def ControllerGetVolumeGroup(self, request, context):
+        """
+        Returns the volume group together with the Ransomware Threat Detection state reported by the storage
+        system, in volume_group_context.
+        """
+        utils.validate_get_volume_group_request(request)
+
+        try:
+            volume_group_id_info = utils.get_volume_group_id_info(request.volume_group_id)
+        except ObjectIdError as ex:
+            return handle_exception(ex, context, grpc.StatusCode.INVALID_ARGUMENT,
+                                    volumegroup_pb2.ControllerGetVolumeGroupResponse)
+
+        array_type = volume_group_id_info.array_type
+        volume_group_name = volume_group_id_info.ids.name
+        array_connection_info = utils.get_array_connection_info_from_secrets(request.secrets)
+
+        try:
+            with get_agent(array_connection_info, array_type).get_mediator() as array_mediator:
+                logger.debug(array_mediator)
+                volume_group = self._get_volume_group(array_mediator, volume_group_name)
+                array_mediator.verify_volume_group_partition(volume_group, array_connection_info.partition_name)
+                anomaly_state = get_volume_group_anomaly_state(array_mediator, volume_group_name)
+                return utils.generate_csi_get_volume_group_response(volume_group,
+                                                                    anomaly_state.to_volume_group_context())
+        except array_errors.ObjectNotFoundError as ex:
+            return handle_exception(ex, context, grpc.StatusCode.NOT_FOUND,
+                                    volumegroup_pb2.ControllerGetVolumeGroupResponse)
 
     def _get_volume_group_final_name(self, volume_parameters, name, array_mediator):
         return utils.get_object_final_name(volume_parameters, name, array_mediator,

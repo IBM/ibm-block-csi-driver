@@ -1,4 +1,5 @@
 from dataclasses import dataclass, field, InitVar
+from typing import Optional
 
 from controllers.array_action.array_action_types import ObjectIds, VolumeGroupIds
 
@@ -47,6 +48,7 @@ class ObjectParameters:
     io_group: str
     volume_group: str
     virt_snap_func: bool
+    retention_minutes: Optional[int] = None
 
 
 @dataclass
