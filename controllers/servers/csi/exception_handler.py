@@ -35,6 +35,12 @@ def build_error_response(message, context, status_code, response_type):
     return _build_non_ok_response(message, context, status_code, response_type)
 
 
+def build_unimplemented_response(message, context, response_type):
+    # expected answer, the caller skips the feature. It asks again and again, so this is not logged as an error
+    logger.debug(message)
+    return _build_non_ok_response(message, context, grpc.StatusCode.UNIMPLEMENTED, response_type)
+
+
 def handle_exception(exception, context, status_code, response_type):
     logger.exception(exception)
     return _build_non_ok_response(str(exception), context, status_code, response_type)

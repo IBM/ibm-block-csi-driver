@@ -448,30 +448,11 @@ class TestGetVolumeReplicationInfo(BaseReplicationSetUp, CommonControllerTest):
         self.assertEqual(ReplicationStatus.UNKNOWN, response.status)
         self.assertEqual('', response.status_message)
 
-    def test_get_volume_replication_info_ramen_volume_source_resolves_to_vg_succeeds(self):
-        self._prepare_get_replication_info(self._make_replication_info(
-            last_sync_time=datetime(2025, 4, 22, 4, 16, 47),
-            replication_status=ReplicationStatus.HEALTHY,
-            status_message=self._make_status_message(),
-        ))
-        self.mediator.get_object_by_id.return_value = utils.get_mock_mediator_response_volume(
-            volume_group_id=OBJECT_INTERNAL_ID)
+    def test_get_volume_replication_info_volume_source_unimplemented(self):
+        self.servicer.GetVolumeReplicationInfo(self._make_volume_source_request(), self.context)
 
-        response = self.servicer.GetVolumeReplicationInfo(self._make_volume_source_request(), self.context)
-
-        self.assertEqual(grpc.StatusCode.OK, self.context.code)
-        self.mediator.get_last_async_snapshot_info.assert_called_once_with(OBJECT_INTERNAL_ID)
-        self.assertNotEqual(0, response.last_sync_time.seconds)
-        self.assertEqual(ReplicationStatus.HEALTHY, response.status)
-
-    def test_get_volume_replication_info_volume_not_in_vg_leaves_last_sync_time_unset(self):
-        self.mediator.get_object_by_id.return_value = utils.get_mock_mediator_response_volume(volume_group_id=None)
-
-        response = self.servicer.GetVolumeReplicationInfo(self._make_volume_source_request(), self.context)
-
-        self.assertEqual(grpc.StatusCode.OK, self.context.code)
+        self.assertEqual(grpc.StatusCode.UNIMPLEMENTED, self.context.code)
         self.mediator.get_last_async_snapshot_info.assert_not_called()
-        self.assertFalse(response.HasField('last_sync_time'))
 
     def test_get_volume_replication_info_with_wrong_secrets(self):
         self._test_request_with_wrong_secrets()

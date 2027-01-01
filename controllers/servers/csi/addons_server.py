@@ -10,7 +10,7 @@ from controllers.array_action.storage_agent import get_agent
 from controllers.common.csi_logger import get_stdout_logger
 from controllers.servers import utils
 from controllers.servers.csi.decorators import csi_replication_method
-from controllers.servers.csi.exception_handler import build_error_response
+from controllers.servers.csi.exception_handler import build_error_response, build_unimplemented_response
 
 logger = get_stdout_logger()
 
@@ -233,6 +233,9 @@ class ReplicationControllerServicer(pb2_grpc.ControllerServicer):
         logger.info("GetVolumeReplicationInfo: called with replication_source='{}'".format(request.replication_source))
 
         object_type, object_id_info = utils.get_replication_object_type_and_id_info(request)
+        if object_type != servers_settings.VOLUME_GROUP_TYPE_NAME:
+            return build_unimplemented_response("GetVolumeReplicationInfo is supported only for a volume group",
+                                                context, pb2.GetVolumeReplicationInfoResponse)
 
         utils.validate_secrets(request.secrets)
         response = pb2.GetVolumeReplicationInfoResponse()
@@ -240,16 +243,6 @@ class ReplicationControllerServicer(pb2_grpc.ControllerServicer):
         connection_info = utils.get_array_connection_info_from_secrets(request.secrets)
 
         with get_agent(connection_info, object_id_info.array_type).get_mediator() as mediator:
-            if object_type != servers_settings.VOLUME_GROUP_TYPE_NAME:
-                try:
-                    object_type, object_id_info = utils.resolve_ramen_ear_volume_to_volume_group(
-                        object_type, object_id_info, array_settings.REPLICATION_TYPE_EAR, mediator)
-                except array_errors.ObjectNotFoundError:
-                    logger.warning(
-                        "GetVolumeReplicationInfo: volume not part of any VolumeGroup, "
-                        "leaving last_sync_time unset")
-                    return response
-
             object_id = object_id_info.ids.internal_id
             replication_info = mediator.get_last_async_snapshot_info(object_id)
 
